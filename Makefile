@@ -1,6 +1,7 @@
 # Atalhos para os comandos do README. Tudo aqui é opcional: cada alvo é um
 # comando único, que pode ser copiado e colado.
-.PHONY: help env up down clean seed queries simulate ingest test smoke
+.PHONY: help env env-spark up down clean seed queries simulate ingest test smoke \
+	pipeline silver gold quality smoke-e2 dashboard
 
 PY ?= .venv/bin/python
 MACHINES ?= 6
@@ -12,12 +13,15 @@ START ?= 2026-03-01T22:00:00
 OUT ?= data/readings.jsonl
 
 help:  ## lista os alvos disponíveis
-	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | expand -t22
+	@grep -E '^[a-z0-9-]+:.*?## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | expand -t22
 
 env:  ## cria o virtualenv e instala as dependências
 	python3.12 -m venv .venv && $(PY) -m pip install -q -r requirements.txt
 
-up:  ## sobe a plataforma (object storage + catálogo + bucket)
+env-spark:  ## acrescenta PySpark e Streamlit ao virtualenv (precisa de Java 17/21)
+	$(PY) -m pip install -q -r requirements-spark.txt
+
+up:  ## sobe a plataforma (storage, catálogo, Airflow, dashboard)
 	docker compose up -d --wait
 
 down:  ## para a plataforma, preservando os dados
@@ -46,3 +50,25 @@ test:  ## testes unitários (não precisam de Docker)
 
 smoke:  ## teste ponta a ponta contra a plataforma no ar
 	./scripts/smoke_test.sh
+
+# ── Entrega 2 ────────────────────────────────────────────────────────────────
+DIA ?= 2026-03-01
+
+pipeline:  ## dispara o DAG no Airflow para DIA (padrão 2026-03-01)
+	docker compose exec airflow airflow dags unpause acmetech_lakehouse
+	docker compose exec airflow airflow dags trigger acmetech_lakehouse -c '{"dia": "$(DIA)"}'
+
+silver:  ## roda o job Bronze -> Silver fora do Airflow (precisa de env-spark)
+	$(PY) spark/jobs/bronze_to_silver.py --dates $(DIA)
+
+gold:  ## roda o job Silver -> Gold fora do Airflow (precisa de env-spark)
+	$(PY) spark/jobs/silver_to_gold.py --dates $(DIA)
+
+quality:  ## roda as verificações de qualidade fora do Airflow
+	$(PY) spark/jobs/quality_checks.py --dates $(DIA)
+
+smoke-e2:  ## teste ponta a ponta da Entrega 2 (DAG, idempotência, dashboard)
+	./scripts/smoke_test_e2.sh $(DIA)
+
+dashboard:  ## roda o dashboard fora do Docker (http://localhost:8501)
+	$(PY) -m streamlit run dashboard/app.py

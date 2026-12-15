@@ -53,7 +53,10 @@ PY
 
 echo "== 1. catálogo NoSQL"
 $PY catalog/seed_catalog.py --machines 6 --lines 2 --interval 60 >/dev/null
-$PY catalog/example_queries.py | grep -q "IXSCAN" \
+# Captura antes do grep: `cmd | grep -q` fecha o pipe no primeiro match e, com
+# pipefail, o Python morre com BrokenPipeError — falha intermitente.
+CONSULTAS=$($PY catalog/example_queries.py)
+grep -q "IXSCAN" <<<"$CONSULTAS" \
   && verde "consultas do catálogo usam índice (IXSCAN)" \
   || falha "as consultas do catálogo não usaram índice"
 
