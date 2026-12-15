@@ -1,0 +1,7 @@
+# Dependências extras para rodar os jobs Spark e o dashboard FORA dos
+# contêineres (testes e execução manual). Dentro do Compose, as imagens já
+# trazem tudo. Requer Java 17 ou 21 no PATH.
+-r requirements.txt
+pyspark==4.0.1
+streamlit==1.68.0
+pandas==3.0.5
