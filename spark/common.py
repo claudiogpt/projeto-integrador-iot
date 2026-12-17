@@ -26,6 +26,8 @@ SILVER_REJECTS = "quarantine/silver_sensor_readings"
 GOLD_SENSOR_HOURLY = "gold/sensor_hourly"
 GOLD_MACHINE_DAILY = "gold/machine_daily"
 GOLD_DATA_QUALITY = "gold/data_quality_daily"
+GOLD_LINE_HOURLY = "gold/line_hourly"
+GOLD_LINE_DAILY = "gold/line_daily"
 
 # Uma linha por sensor do catálogo. Esquema explícito, como na Bronze.
 CATALOG_SCHEMA = T.StructType([

@@ -22,6 +22,7 @@ from ingest.ingest_bronze import to_table  # noqa: E402
 from simulator.simulator import SENSOR_PROFILES, sensor_id_of  # noqa: E402
 from spark import common  # noqa: E402
 from spark.jobs import bronze_to_silver, silver_to_gold  # noqa: E402
+from pyspark.sql import functions as F  # noqa: E402
 
 INICIO = datetime(2026, 3, 1, 23, 0, tzinfo=timezone.utc)
 INGERIDO = datetime(2026, 3, 2, 1, 0, tzinfo=timezone.utc)
@@ -156,13 +157,75 @@ def test_gold_agregados_consistentes(spark, catalogo, lake):
     # dia 1 = 60 min × 4 sensores + 2 leituras extras; 1 violação em 242 = 0,41%
     assert m1.n_readings == 242 and m1.n_alert_breach == 1
     assert m1.pct_alert_breach == pytest.approx(1 / 242, abs=1e-4)
-    assert m1.health_status == "atencao"
+    # 4 janelas de 15 min (23:00–23:59); a das 23:00 tem a violação → 3/4
+    assert m1.planned_windows == 4 and m1.available_windows == 3
+    assert m1.availability == pytest.approx(0.75)
+    assert m1.health_status == "critico"  # disponibilidade < 80%
+    assert diario[("2026-03-01", "M-002")].availability == pytest.approx(1.0)
     assert m1.completeness == pytest.approx(1.0, abs=0.01)
     assert diario[("2026-03-01", "M-002")].health_status == "ok"
 
     qualidade = {str(r.dt): r for r in spark.read.parquet(str(lake / common.GOLD_DATA_QUALITY)).collect()}
     assert sum(r.rejected_rows for r in qualidade.values()) == 3
     assert sum(r.silver_rows for r in qualidade.values()) == stats["silver"]
+
+
+def test_gold_por_linha_de_producao(spark, catalogo, lake):
+    bronze_to_silver.run(spark, str(lake), None, catalogo)
+    stats = silver_to_gold.run(spark, str(lake), None)
+    # 2 linhas × 2 horas; 2 linhas × 2 dias
+    assert stats["line_hourly"] == 4 and stats["line_daily"] == 4
+
+    horas = spark.read.parquet(str(lake / common.GOLD_LINE_HOURLY))
+    assert horas.groupBy().sum("n_readings").collect()[0][0] == stats["silver"]
+    l1 = horas.where("line_id = 'L-01' and dt = '2026-03-01'").collect()[0]
+    assert l1.n_machines_reporting == 1 and l1.max_temperature_c == 200.0
+    assert l1.availability == pytest.approx(0.75)
+
+    dias = {(str(r.dt), r.line_id): r
+            for r in spark.read.parquet(str(lake / common.GOLD_LINE_DAILY)).collect()}
+    assert dias[("2026-03-01", "L-01")].machines_critico == 1
+    assert dias[("2026-03-01", "L-02")].availability == pytest.approx(1.0)
+
+
+def test_maquina_muda_conta_como_indisponivel(spark):
+    """Janela em que a máquina não reporta nada é indisponível, não ignorada."""
+    linhas = []
+    for maquina, minutos in (("M-001", range(60)), ("M-002", range(30))):
+        for minuto in minutos:
+            linhas.append(("L-01", maquina, f"{maquina}-TMP", 1772323200 + minuto * 60))
+    silver = (spark.createDataFrame(linhas, "line_id string, machine_id string, sensor_id string, ts long")
+              .select("line_id", "machine_id", "sensor_id",
+                      F.col("ts").cast("timestamp").alias("event_time"),
+                      F.to_date(F.col("ts").cast("timestamp")).alias("dt"),
+                      F.lit(False).alias("alert_breach")))
+    disp = {r.machine_id: (r.planned, r.ok) for r in silver_to_gold.machine_windows(silver)
+            .groupBy("machine_id").agg(F.count("*").alias("planned"),
+                                      F.sum(F.col("available").cast("int")).alias("ok")).collect()}
+    assert disp == {"M-001": (4, 4), "M-002": (4, 2)}
+
+
+def test_silver_padroniza_unidades(spark, catalogo, tmp_path):
+    leituras = [
+        leitura("M-001", "L-01", "temperature", 0, valor=149.0, unit="fahrenheit"),
+        leitura("M-001", "L-01", "pressure", 0, valor=87.0, unit="psi"),
+        leitura("M-001", "L-01", "power", 0, valor=22000.0, unit="W"),
+        leitura("M-001", "L-01", "vibration", 0, valor=4.5, unit=" MM/S "),
+        leitura("M-001", "L-01", "temperature", 1, valor=float("nan")),
+        leitura("M-001", "L-01", "pressure", 1, valor=6.0, unit="litros"),
+    ]
+    gravar_bronze(tmp_path, leituras)
+    bronze_to_silver.run(spark, str(tmp_path), None, catalogo)
+    silver = {r.sensor_type: r for r in spark.read.parquet(str(tmp_path / common.SILVER_TABLE)).collect()}
+    assert silver["temperature"].value == pytest.approx(65.0) and silver["temperature"].unit == "celsius"
+    assert silver["temperature"].raw_value == 149.0 and silver["temperature"].raw_unit == "fahrenheit"
+    assert silver["temperature"].unit_converted
+    assert silver["pressure"].value == pytest.approx(5.998, abs=1e-3) and silver["pressure"].unit == "bar"
+    assert silver["power"].value == pytest.approx(22.0) and silver["power"].unit == "kw"
+    assert silver["vibration"].unit == "mm_s" and not silver["vibration"].unit_converted
+
+    motivos = sorted(r.dq_issue for r in spark.read.parquet(str(tmp_path / common.SILVER_REJECTS)).collect())
+    assert motivos == ["invalid_value", "unit_mismatch"]
 
 
 def test_status_de_saude_por_fracao(spark):

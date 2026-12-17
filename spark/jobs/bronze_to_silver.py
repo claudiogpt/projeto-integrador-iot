@@ -7,15 +7,24 @@ O que acontece com cada leitura da Bronze:
   1. Deduplicação por reading_id, mantendo a ingestão mais antiga. A Bronze já
      deduplica dentro de cada partição; aqui garantimos também entre partições
      (uma leitura reenviada com event_time corrigido cairia em outro dt).
-  2. Conformidade com o catálogo NoSQL (join por sensor_id, em broadcast):
+  2. Padronização de unidades: a unidade é normalizada (caixa, espaços e
+     grafias como "°C", "mm/s", "kW") e o valor é CONVERTIDO para a unidade
+     canônica do sensor no catálogo (ex.: fahrenheit → celsius, psi → bar,
+     W → kW). O valor e a unidade originais ficam em raw_value/raw_unit.
+  3. Conformidade com o catálogo NoSQL (join por sensor_id, em broadcast).
+     Motivos de reprovação, nesta ordem:
        unknown_sensor     sensor não cadastrado
        catalog_mismatch   machine_id/line_id/sensor_type divergem do catálogo
-       unit_mismatch      unidade diferente da cadastrada para o sensor
+       null_value         valor ausente
+       invalid_value      NaN ou infinito
+       unit_mismatch      unidade sem conversão conhecida para a do catálogo
        inactive_sensor    sensor marcado como faulty/removed no catálogo
      Linhas reprovadas NÃO entram na Silver: vão para
      quarantine/silver_sensor_readings/, com o motivo.
-  3. Enriquecimento: nome da linha, modelo da máquina, faixa normal e limiares
+  4. Enriquecimento: nome da linha, modelo da máquina, faixa normal e limiares
      de alerta; flags out_of_normal_range e alert_breach; event_hour.
+     Valor fora da faixa NÃO é descartado: é exatamente o que o detector de
+     anomalias precisa ver. Ele é sinalizado, e a Gold conta as ocorrências.
 
 Idempotência: escrita com partitionOverwriteMode=dynamic. Reprocessar um dia
 substitui só a partição daquele dia, sem duplicar e sem tocar nos outros
@@ -43,10 +52,31 @@ from spark.common import (  # noqa: E402
     parse_dates,
 )
 
+# Unidades canônicas = as do catálogo (e do contrato v2). Conversões lineares:
+# valor_canônico = valor × fator + deslocamento.
+UNIT_CONVERSIONS: dict[tuple[str, str], tuple[float, float]] = {
+    ("fahrenheit", "celsius"): (5.0 / 9.0, -32.0 * 5.0 / 9.0),
+    ("kelvin", "celsius"): (1.0, -273.15),
+    ("psi", "bar"): (0.0689475729, 0.0),
+    ("kpa", "bar"): (0.01, 0.0),
+    ("mbar", "bar"): (0.001, 0.0),
+    ("in_s", "mm_s"): (25.4, 0.0),
+    ("w", "kw"): (0.001, 0.0),
+}
+
+# Grafias equivalentes → nome canônico da unidade.
+UNIT_ALIASES = {
+    "°c": "celsius", "c": "celsius", "degc": "celsius",
+    "°f": "fahrenheit", "f": "fahrenheit", "degf": "fahrenheit",
+    "k": "kelvin",
+    "mm/s": "mm_s", "mms": "mm_s", "in/s": "in_s",
+    "kw": "kw", "watt": "w", "watts": "w",
+}
+
 SILVER_COLUMNS = [
     "reading_id", "schema_version",
     "line_id", "line_name", "machine_id", "machine_model",
-    "sensor_id", "sensor_type", "unit", "value",
+    "sensor_id", "sensor_type", "unit", "value", "raw_value", "raw_unit", "unit_converted",
     "event_time", "event_hour",
     "sampling_interval_s", "normal_min", "normal_max", "alert_min", "alert_max",
     "out_of_normal_range", "alert_breach",
@@ -75,18 +105,55 @@ def deduplicate(bronze: DataFrame) -> DataFrame:
             .where(F.col("_rank") == 1).drop("_rank"))
 
 
+def normalize_unit(column):
+    """Caixa, espaços e grafias alternativas → nome canônico da unidade."""
+    cleaned = F.lower(F.trim(column))
+    aliases = F.create_map(*[F.lit(x) for pair in UNIT_ALIASES.items() for x in pair])
+    return F.coalesce(F.element_at(aliases, cleaned), cleaned)
+
+
+def standardize_units(readings: DataFrame) -> DataFrame:
+    """Converte `value` para a unidade do catálogo (`cat_unit`).
+
+    Espera as colunas do join com o catálogo. Leituras sem conversão conhecida
+    ficam com `_convertible = false` e são reprovadas como unit_mismatch.
+    """
+    unit = normalize_unit(F.col("unit"))
+    key = F.concat_ws(">", unit, F.col("cat_unit"))
+    factors = F.create_map(*[x for (src, dst), (factor, _) in UNIT_CONVERSIONS.items()
+                             for x in (F.lit(f"{src}>{dst}"), F.lit(factor))])
+    offsets = F.create_map(*[x for (src, dst), (_, offset) in UNIT_CONVERSIONS.items()
+                             for x in (F.lit(f"{src}>{dst}"), F.lit(offset))])
+    same = unit == F.col("cat_unit")
+    factor = F.when(same, F.lit(1.0)).otherwise(F.element_at(factors, key))
+    offset = F.when(same, F.lit(0.0)).otherwise(F.element_at(offsets, key))
+    return (
+        readings
+        .withColumn("raw_value", F.col("value"))
+        .withColumn("raw_unit", F.col("unit"))
+        .withColumn("_convertible", factor.isNotNull())
+        .withColumn("unit_converted", F.col("_convertible") & ~same)
+        .withColumn("value", F.when(F.col("_convertible"), F.col("value") * factor + offset)
+                    .otherwise(F.col("value")))
+        .withColumn("unit", F.when(F.col("_convertible"), F.col("cat_unit")).otherwise(F.col("unit")))
+    )
+
+
 def conform(readings: DataFrame, catalog: DataFrame) -> DataFrame:
-    """Join com o catálogo e cálculo do motivo de reprovação (dq_issue)."""
-    joined = readings.join(F.broadcast(catalog), on="sensor_id", how="left")
+    """Join com o catálogo, padronização de unidades e motivo de reprovação (dq_issue)."""
+    joined = standardize_units(readings.join(F.broadcast(catalog), on="sensor_id", how="left"))
+    value = F.col("raw_value")
     issue = (
         F.when(F.col("cat_machine_id").isNull(), F.lit("unknown_sensor"))
         .when((F.col("machine_id") != F.col("cat_machine_id"))
               | (F.col("line_id") != F.col("cat_line_id"))
               | (F.col("sensor_type") != F.col("cat_sensor_type")), F.lit("catalog_mismatch"))
-        .when(F.col("unit") != F.col("cat_unit"), F.lit("unit_mismatch"))
+        .when(value.isNull(), F.lit("null_value"))
+        .when(F.isnan(value) | (F.abs(value) == float("inf")), F.lit("invalid_value"))
+        .when(~F.col("_convertible"), F.lit("unit_mismatch"))
         .when(F.coalesce(F.col("sensor_status"), F.lit("active")) != "active", F.lit("inactive_sensor"))
     )
-    return joined.withColumn("dq_issue", issue)
+    return joined.withColumn("dq_issue", issue).drop("_convertible")
 
 
 def enrich(conformed: DataFrame) -> DataFrame:
@@ -118,8 +185,8 @@ def transform(bronze: DataFrame, catalog: DataFrame,
     conformed = enrich(conform(unique, catalog))
     silver = conformed.where(F.col("dq_issue").isNull()).select(*SILVER_COLUMNS)
     rejects = conformed.where(F.col("dq_issue").isNotNull()).select(
-        "reading_id", "sensor_id", "machine_id", "line_id", "sensor_type", "unit",
-        "value", "event_time", "dq_issue", "batch_id", "source_file", "processed_at", "dt",
+        "reading_id", "sensor_id", "machine_id", "line_id", "sensor_type",
+        F.col("raw_unit").alias("unit"), F.col("raw_value").alias("value"), "event_time", "dq_issue", "batch_id", "source_file", "processed_at", "dt",
     )
     return silver, rejects
 

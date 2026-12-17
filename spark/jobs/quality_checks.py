@@ -10,7 +10,10 @@ vermelha em vez de publicar no dashboard um dado inconsistente:
   3. toda leitura da Silver tem os campos enriquecidos pelo catálogo;
   4. a Gold reconcilia com a Silver: soma de n_readings por hora = linhas da Silver;
   5. machine_daily tem exatamente uma linha por máquina e dia;
-  6. a taxa de reprovação no catálogo fica abaixo do limite (padrão 5%).
+  6. as tabelas por linha de produção reconciliam: soma de n_readings de
+     line_hourly = Silver, e soma de n_machines de line_daily = machine_daily;
+  7. disponibilidade e completude ficam em [0, 1];
+  8. a taxa de reprovação no catálogo fica abaixo do limite (padrão 5%).
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from pyspark.sql import functions as F
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from spark.common import (  # noqa: E402
     GOLD_DATA_QUALITY,
+    GOLD_LINE_DAILY,
+    GOLD_LINE_HOURLY,
     GOLD_MACHINE_DAILY,
     GOLD_SENSOR_HOURLY,
     SILVER_TABLE,
@@ -46,6 +51,8 @@ def run(spark: SparkSession, lake_root: str, dates: list[str] | None,
     hourly = scoped(GOLD_SENSOR_HOURLY)
     daily = scoped(GOLD_MACHINE_DAILY)
     quality = scoped(GOLD_DATA_QUALITY)
+    lines_hourly = scoped(GOLD_LINE_HOURLY)
+    lines_daily = scoped(GOLD_LINE_DAILY)
 
     results: list[tuple[str, bool, str]] = []
 
@@ -69,6 +76,20 @@ def run(spark: SparkSession, lake_root: str, dates: list[str] | None,
 
     extra = daily.groupBy("dt", "machine_id").count().where("count > 1").count()
     results.append(("machine_daily: 1 linha por máquina/dia", extra == 0, f"{extra} repetida(s)"))
+
+    line_rows = lines_hourly.agg(F.coalesce(F.sum("n_readings"), F.lit(0))).collect()[0][0]
+    machines_in_lines = lines_daily.agg(F.coalesce(F.sum("n_machines"), F.lit(0))).collect()[0][0]
+    machine_rows = daily.count()
+    results.append(("tabelas por linha reconciliam",
+                    line_rows == silver_rows and machines_in_lines == machine_rows,
+                    f"line_hourly={line_rows} silver={silver_rows}; "
+                    f"line_daily={machines_in_lines} máquinas, machine_daily={machine_rows}"))
+
+    out_of_bounds = daily.where(
+        "availability < 0 or availability > 1 or availability is null "
+        "or completeness < 0 or completeness > 1").count()
+    results.append(("disponibilidade e completude em [0, 1]", out_of_bounds == 0,
+                    f"{out_of_bounds} fora do intervalo"))
 
     worst = quality.agg(F.coalesce(F.max("reject_rate"), F.lit(0.0))).collect()[0][0]
     results.append((f"taxa de reprovação ≤ {max_reject_rate:.0%}", worst <= max_reject_rate,
