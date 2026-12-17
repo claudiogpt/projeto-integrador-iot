@@ -1,6 +1,7 @@
 # Projeto Integrador — Plataforma de Dados IoT (AcmeTech)
 # Entrega 1: object storage S3 + catálogo NoSQL.
-# Entregas 2 e 3 estendem este arquivo (Spark/Airflow, depois Kafka).
+# Entrega 2: Airflow (com Spark local embutido) + dashboard sobre a Gold.
+# Entrega 3 estende este arquivo com o Kafka.
 #
 # Diferenças em relação ao starter kit (ver docs/adr/):
 #   * nenhuma credencial em arquivo versionado — o s3.json do SeaweedFS é
@@ -92,6 +93,86 @@ services:
         echo "bucket $${BUCKET} pronto"
     restart: "no"
 
+  # ── Entrega 2 ──────────────────────────────────────────────────────────────
+
+  # Banco de metadados do Airflow (execuções, estado das tarefas, logs de DAG).
+  airflow-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?defina AIRFLOW_DB_PASSWORD no .env (copie de .env.example)}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Airflow 3 em modo standalone (api-server, scheduler, dag-processor e
+  # triggerer num só contêiner, LocalExecutor). Os jobs Spark rodam em
+  # local[*] dentro deste contêiner — ADR-0006.
+  airflow:
+    build: ./airflow
+    image: acmetech/airflow-spark:e2
+    command: standalone
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+      catalog-db:
+        condition: service_healthy
+      lakehouse-bootstrap:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD:?}@airflow-db:5432/airflow
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/acmetech/airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
+      # Ambiente de desenvolvimento local: a UI abre sem login. NÃO usar assim
+      # fora da máquina do desenvolvedor.
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+      ACMETECH_HOME: /opt/acmetech
+      # Mesmas credenciais do .env, mas com os nomes de host da rede do Compose.
+      S3_ENDPOINT: http://object-storage:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+      S3_BUCKET: ${S3_BUCKET:?}
+      MONGO_DB: ${MONGO_DB:-acmetech}
+      MONGO_URI: mongodb://${MONGO_USER:?}:${MONGO_PASSWORD:?}@catalog-db:27017/?authSource=admin
+      SPARK_DRIVER_MEMORY: 2g
+    ports:
+      - "8080:8080"   # UI do Airflow
+    volumes:
+      # o projeto inteiro, somente leitura: DAG, jobs, simulador, contratos
+      - ./:/opt/acmetech:ro
+      - airflow-logs:/opt/airflow/logs
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/api/v2/monitor/health')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  dashboard:
+    build: ./dashboard
+    image: acmetech/dashboard:e2
+    depends_on:
+      object-storage:
+        condition: service_healthy
+    environment:
+      S3_ENDPOINT: http://object-storage:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+      S3_BUCKET: ${S3_BUCKET:?}
+    ports:
+      - "8501:8501"   # dashboard
+
 volumes:
   object-data:
   mongo-data:
+  airflow-db-data:
+  airflow-logs:
