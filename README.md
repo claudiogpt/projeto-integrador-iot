@@ -245,6 +245,7 @@ projeto-integrador/
 ├── docker-compose.yml          infraestrutura como código (Entregas 1 e 2)
 ├── .env.example                modelo de credenciais; o .env fica fora do Git
 ├── Makefile                    atalhos para os comandos deste README
+├── AGENTS.md / CLAUDE.md       contexto e padrões do projeto para assistentes de IA
 ├── requirements.txt            dependências da Entrega 1
 ├── requirements-spark.txt      + PySpark e Streamlit, para rodar fora do Docker
 ├── contracts/
@@ -274,6 +275,7 @@ projeto-integrador/
 └── docs/
     ├── modelagem_nosql.md      padrões de acesso, modelo, índices, justificativa
     ├── camadas.md              contrato e esquema de cada camada (Bronze/Silver/Gold)
+    ├── entrega3_briefing.md    o que falta na Entrega 3, arquitetura sugerida e prompt inicial
     ├── img/                    capturas de tela
     └── adr/                    decisões de arquitetura (ADR-0001 a 0006)
 ```
