@@ -14,6 +14,7 @@ Prof. Ricardo Carlini Sperandio
 | Nome | Matrícula | Entrega 1 | Entrega 2 |
 |---|---|---|---|
 | Cláudio Augusto | 835748 | infraestrutura, simulador, modelagem NoSQL e ingestão Bronze | jobs Spark Silver/Gold, DAG do Airflow, verificações de qualidade e dashboard |
+| Henri Ramos | | Decisões de Arquitetura, Revisão | Decisões de Arquitetura, Revisão |
 
 ---
 
