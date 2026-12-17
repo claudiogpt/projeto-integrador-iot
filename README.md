@@ -145,11 +145,14 @@ Em ~1,5 min a execução fica verde. Saída real das tarefas para esse dia
 simulate          total: 34560 — normal 95,23% · drift 2,66% · stuck 1,02% · spike 0,13% · inválidas ~1%
 ingest_bronze     34226 válidas, 334 rejeitadas → dt=2026-03-01: novas 34226
 bronze_to_silver  34226 lidas da bronze → 34226 na silver, 0 reprovadas no catálogo, 0 duplicadas removidas
+silver_to_gold    sensor_hourly=576 machine_daily=6 line_hourly=48 line_daily=2 data_quality_daily=1
 quality_checks    ok silver tem dados para cada data (1 data(s))
                   ok reading_id único na silver (0 duplicado(s))
                   ok silver enriquecida pelo catálogo (0 sem enriquecimento)
                   ok gold reconcilia com silver (silver=34226 gold=34226)
                   ok machine_daily: 1 linha por máquina/dia (0 repetida(s))
+                  ok tabelas por linha reconciliam (line_hourly=34226 silver=34226; line_daily=6 máquinas, machine_daily=6)
+                  ok disponibilidade e completude em [0, 1] (0 fora do intervalo)
                   ok taxa de reprovação ≤ 5% (pior dia: 0.00%)
 ```
 
@@ -175,8 +178,9 @@ lakehouse, catálogo e o histórico do Airflow).
 .venv/bin/python -m pytest -q tests
 ```
 
-29 testes, nenhum precisa de Docker: 22 do simulador e da ingestão, e 7 dos
-jobs Spark (Silver, Gold, status de saúde e idempotência), que montam uma Bronze
+32 testes, nenhum precisa de Docker: 22 do simulador e da ingestão, e 10 dos
+jobs Spark (Silver, padronização de unidades, Gold por máquina e por linha,
+disponibilidade, status de saúde e idempotência), que montam uma Bronze
 real em disco com o próprio código da ingestão. Os do Spark exigem
 `pip install -r requirements-spark.txt` e Java 17/21; sem PySpark eles são
 pulados (`skipped`).
@@ -254,7 +258,7 @@ projeto-integrador/
 │   ├── common.py               SparkSession + S3A, caminhos, catálogo achatado
 │   └── jobs/
 │       ├── bronze_to_silver.py dedupe, conformidade com o catálogo, enriquecimento
-│       ├── silver_to_gold.py   sensor_hourly, machine_daily, data_quality_daily
+│       ├── silver_to_gold.py   sensor_hourly, machine_daily, line_hourly, line_daily, data_quality_daily
 │       └── quality_checks.py   reconciliação Silver × Gold; falha o DAG se divergir
 ├── airflow/                                            (Entrega 2)
 │   ├── Dockerfile              Airflow 3.1 + Java 17 + PySpark 4.0 + JARs S3A
@@ -268,6 +272,7 @@ projeto-integrador/
 │   └── smoke_test_e2.sh        ponta a ponta da Entrega 2 (via Airflow)
 └── docs/
     ├── modelagem_nosql.md      padrões de acesso, modelo, índices, justificativa
+    ├── camadas.md              contrato e esquema de cada camada (Bronze/Silver/Gold)
     ├── img/                    capturas de tela
     └── adr/                    decisões de arquitetura (ADR-0001 a 0006)
 ```
@@ -374,6 +379,10 @@ não se justifica numa hierarquia fixa de dois níveis.
 As faixas normais e os limiares de alerta ficam **no catálogo**, não no código:
 são eles que alimentarão o detector de anomalias da Entrega 3.
 
+> **Contrato de cada camada** — grão, chave, particionamento, estratégia de
+> escrita e o esquema completo de todas as tabelas (Bronze, Silver, Gold e as
+> quarentenas): [docs/camadas.md](docs/camadas.md).
+
 ## 9. Camada Silver
 
 `spark/jobs/bronze_to_silver.py` · `s3://lakehouse/silver/sensor_readings/dt=…/`
@@ -381,9 +390,18 @@ são eles que alimentarão o detector de anomalias da Entrega 3.
 | Etapa | O que faz |
 |---|---|
 | Deduplicação | uma linha por `reading_id`, olhando a Bronze **inteira** (não só o dia processado), mantendo a ingestão mais antiga; desempate determinístico por `event_time`, `batch_id` |
-| Conformidade com o catálogo | join em *broadcast* com o MongoDB por `sensor_id`. Reprova `unknown_sensor`, `catalog_mismatch` (máquina/linha/tipo divergem), `unit_mismatch` e `inactive_sensor`. Reprovadas vão para `quarantine/silver_sensor_readings/`, com o motivo |
-| Enriquecimento | `line_name`, `machine_model`, intervalo de amostragem, faixa normal e limiares de alerta (do catálogo); flags `out_of_normal_range` e `alert_breach`; `event_hour` |
+| Tipagem | esquema explícito na Bronze; `event_time` como timestamp UTC, valores como double |
+| Padronização de unidades | normaliza a grafia (`°C`, `mm/s`, `W`…) e **converte** o valor para a unidade canônica do catálogo (fahrenheit/kelvin → celsius, psi/kPa/mbar → bar, in/s → mm/s, W → kW). Valor e unidade originais ficam em `raw_value`/`raw_unit` |
+| Nulos e inválidos | `value` nulo → `null_value`; NaN ou infinito → `invalid_value` |
+| Conformidade com o catálogo | join em *broadcast* com o MongoDB por `sensor_id`. Reprova `unknown_sensor`, `catalog_mismatch` (máquina/linha/tipo divergem), `unit_mismatch` (unidade sem conversão conhecida) e `inactive_sensor`. Reprovadas vão para `quarantine/silver_sensor_readings/`, com o motivo |
+| Fora de faixa | **sinalizado, não descartado**: `out_of_normal_range` e `alert_breach`. Um valor anormal é exatamente o que o detector da Entrega 3 precisa ver |
+| Enriquecimento | `line_name`, `machine_model`, intervalo de amostragem, faixa normal e limiares de alerta (do catálogo); `event_hour` |
 | Linhagem | mantém `batch_id`, `source_file`, `ingested_at` da Bronze e acrescenta `processed_at` |
+
+Com o contrato atual (v1/v2), que só aceita as unidades canônicas, a conversão
+é um no-op na prática: a Bronze já recusa outras unidades. Ela existe para um
+contrato futuro ou um sensor de outro fornecedor, e é coberta por
+`test_silver_padroniza_unidades`.
 
 A Bronze só verifica o **contrato** (formato); a Silver verifica a **coerência
 com o mundo real** (o sensor existe? pertence a essa máquina? mede nessa
@@ -400,7 +418,9 @@ nem nas regras de status.
 | Tabela | Grão | Principais colunas | Responde |
 |---|---|---|---|
 | `sensor_hourly` | sensor × hora | n, média, mín, máx, desvio, p95, fora da faixa, violações de alerta, faixa e limiares | como cada grandeza evoluiu ao longo do dia? |
-| `machine_daily` | máquina × dia | leituras, completude, % fora da faixa, % de alertas, médias/máximos por grandeza, energia estimada (kWh), `health_status` | quais máquinas precisam de atenção? |
+| `machine_daily` | máquina × dia | leituras, completude, **disponibilidade**, % fora da faixa, % de alertas, médias/picos por grandeza, energia estimada (kWh), `health_status` | quais máquinas precisam de atenção? |
+| `line_hourly` | linha × hora | máquinas reportando, **disponibilidade**, médias e picos por grandeza, fora da faixa, alertas | como cada linha se comportou ao longo do dia? |
+| `line_daily` | linha × dia | disponibilidade média e da pior máquina, completude, alertas, energia, picos, máquinas em atenção/críticas | qual linha está pior hoje? |
 | `data_quality_daily` | dia | linhas na Silver, reprovadas no catálogo, motivos, taxa de reprovação | quanto do que chegou foi aproveitado? |
 
 **Completude** = leituras recebidas ÷ esperadas, onde as esperadas saem da
@@ -408,14 +428,21 @@ janela observada no dia dividida pelo intervalo de amostragem de cada sensor
 (do catálogo). Fica em ~99% porque ~1% das linhas do simulador são inválidas e
 param na quarentena da Bronze.
 
+**Disponibilidade** = janelas de 15 min disponíveis ÷ janelas planejadas. A
+máquina está disponível numa janela quando **todos** os seus sensores
+reportaram **e** nenhuma leitura violou o limiar de alerta. As janelas
+planejadas são aquelas em que a planta reportou; se a máquina ficou muda numa
+delas, essa janela conta como indisponível. Com isso a métrica captura as duas
+paradas que os dados permitem observar: sem dado e operando além do limite.
+
 **Status de saúde** (`health_status`), regras explícitas e proporcionais ao
 volume — com 1 leitura/min durante 24 h, contagens absolutas deixariam toda
 máquina "crítica":
 
 | Status | Regra |
 |---|---|
-| `critico` | > 1% das leituras violando limiar de alerta **ou** completude < 90% |
-| `atencao` | > 0,25% violando alerta **ou** > 2% fora da faixa normal **ou** completude < 95% |
+| `critico` | > 1% das leituras violando limiar de alerta **ou** completude < 90% **ou** disponibilidade < 80% |
+| `atencao` | > 0,25% violando alerta **ou** > 2% fora da faixa normal **ou** completude < 95% **ou** disponibilidade < 95% |
 | `ok` | nenhuma das anteriores |
 
 Essas regras são um placar descritivo do dia, não um detector: o detector
@@ -453,14 +480,17 @@ estatístico (que olha a série, não só os limiares) é escopo da Entrega 3.
 `dashboard/app.py` · Streamlit · http://localhost:8501
 
 Lê **somente** a Gold — se um número aparece no painel, ele passou pelas
-verificações de qualidade do DAG. Três blocos, filtrados por dia e linha:
+verificações de qualidade do DAG. Quatro blocos, filtrados por dia e linha:
 
 1. **Saúde do parque** — KPIs do dia (máquinas em atenção/críticas, leituras,
-   violações de alerta, energia estimada), tabela por máquina ordenada por
+   violações de alerta, energia estimada, disponibilidade média), tabela por máquina ordenada por
    gravidade e a evolução do status ao longo dos dias.
-2. **Séries horárias por sensor** — média, faixa mínimo–máximo da hora, faixa
+2. **Linhas de produção** — por linha: disponibilidade média e da pior
+   máquina, alertas, picos, energia e máquinas por status; e a disponibilidade
+   hora a hora de cada linha.
+3. **Séries horárias por sensor** — média, faixa mínimo–máximo da hora, faixa
    normal do catálogo e limiar de alerta, com *tooltip* (n, p95, violações).
-3. **Qualidade de dados** — leituras aproveitadas × reprovadas no catálogo por
+4. **Qualidade de dados** — leituras aproveitadas × reprovadas no catálogo por
    dia, taxa de reprovação e os motivos.
 
 ## 13. Decisões de arquitetura
@@ -488,7 +518,7 @@ verificações de qualidade do DAG. Três blocos, filtrados por dia e linha:
 | Rejeitados | impressos em stderr e perdidos | gravados na quarentena, com motivo e linhagem |
 | Contrato | v1 fixa | v1 e v2, validadas por `schema_version` |
 | Catálogo | inexistente | coleções, validador `$jsonSchema`, índices e consultas |
-| Testes | inexistentes | 29 testes unitários + smoke tests ponta a ponta das Entregas 1 e 2 |
+| Testes | inexistentes | 32 testes unitários + smoke tests ponta a ponta das Entregas 1 e 2 |
 
 ## 15. Limitações conhecidas
 
@@ -527,6 +557,7 @@ Entrega 2:
 
 - [ ] `docker compose up -d --wait` sobe Airflow e dashboard em máquina limpa
 - [ ] Jobs Spark Bronze → Silver → Gold (`spark/jobs/`)
+- [ ] Contrato de cada camada documentado (`docs/camadas.md`)
 - [ ] DAG no Airflow orquestrando o fluxo, com *retries* e verificações de qualidade
 - [ ] Reexecução idempotente (`./scripts/smoke_test_e2.sh`)
 - [ ] Dashboard lendo a Gold

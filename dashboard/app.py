@@ -2,11 +2,12 @@
 
     streamlit run dashboard/app.py
 
-Três visões, cada uma respondendo a uma pergunta do negócio:
+Quatro visões, cada uma respondendo a uma pergunta do negócio:
 
-  1. Saúde do parque   — quais máquinas precisam de atenção hoje?
-  2. Séries por sensor — como cada grandeza evoluiu, contra a faixa normal?
-  3. Qualidade de dados — quanto do que chegou foi aproveitado, e por quê não?
+  1. Saúde do parque     — quais máquinas precisam de atenção hoje?
+  2. Linhas de produção  — qual linha está pior, e em que hora do dia?
+  3. Séries por sensor   — como cada grandeza evoluiu, contra a faixa normal?
+  4. Qualidade de dados  — quanto do que chegou foi aproveitado, e por quê não?
 
 O dashboard nunca lê Bronze nem Silver: se um número aparece aqui, ele saiu
 de uma tabela Gold que passou pelas verificações de qualidade do DAG.
@@ -63,6 +64,8 @@ def gold(table: str) -> pd.DataFrame:
 diario = gold("machine_daily")
 horario = gold("sensor_hourly")
 qualidade = gold("data_quality_daily")
+linhas_dia = gold("line_daily")
+linhas_hora = gold("line_hourly")
 
 st.title("AcmeTech · Plataforma de Dados IoT")
 if diario.empty:
@@ -83,18 +86,19 @@ dia_df = diario[(diario["dt"] == dia) & (diario["line_id"].isin(linhas_sel))]
 
 # ── 1. saúde do parque ───────────────────────────────────────────────────────
 st.subheader(f"1 · Saúde do parque em {dia:%d/%m/%Y}")
-c1, c2, c3, c4, c5 = st.columns(5)
+c1, c2, c3, c4, c5, c6 = st.columns(6)
 c1.metric("Máquinas", len(dia_df))
+c6.metric("Disponibilidade média", f"{dia_df['availability'].mean():.1%}")
 c2.metric("Em atenção / críticas",
           f"{(dia_df['health_status'] == 'atencao').sum()} / {(dia_df['health_status'] == 'critico').sum()}")
 c3.metric("Leituras", f"{int(dia_df['n_readings'].sum()):,}".replace(",", "."))
 c4.metric("Violações de alerta", int(dia_df["n_alert_breach"].sum()))
-c5.metric("Energia estimada", f"{dia_df['energy_kwh_est'].sum():,.0f} kWh".replace(",", "."))
+c5.metric("Energia (kWh)", f"{dia_df['energy_kwh_est'].sum():,.0f}".replace(",", "."))
 
 ordem = dia_df["health_status"].map({"critico": 0, "atencao": 1, "ok": 2})
 tabela = dia_df.assign(status=dia_df["health_status"].map(STATUS_ROTULO), _ordem=ordem).sort_values(
     ["_ordem", "machine_id"])[[
-    "status", "line_name", "machine_id", "machine_model", "n_readings", "completeness",
+    "status", "line_name", "machine_id", "machine_model", "n_readings", "availability", "completeness",
     "pct_out_of_normal", "n_alert_breach", "pct_alert_breach", "avg_temperature_c", "max_temperature_c",
     "avg_vibration_mm_s", "max_vibration_mm_s", "avg_pressure_bar", "avg_power_kw",
 ]]
@@ -103,6 +107,8 @@ st.dataframe(
     column_config={
         "status": "Status", "line_name": "Linha", "machine_id": "Máquina",
         "machine_model": "Modelo", "n_readings": "Leituras",
+        "availability": st.column_config.ProgressColumn("Disponibilidade", min_value=0, max_value=1,
+                                                        format="percent"),
         "completeness": st.column_config.ProgressColumn("Completude", min_value=0, max_value=1,
                                                         format="percent"),
         "pct_out_of_normal": st.column_config.NumberColumn("Fora da faixa", format="percent"),
@@ -131,8 +137,50 @@ if len(datas) > 1:
         use_container_width=True,
     )
 
-# ── 2. séries por sensor ─────────────────────────────────────────────────────
-st.subheader("2 · Séries horárias por sensor")
+# ── 2. linhas de produção ────────────────────────────────────────────────────
+st.subheader("2 · Linhas de produção")
+ld = linhas_dia[(linhas_dia["dt"] == dia) & (linhas_dia["line_id"].isin(linhas_sel))] \
+    if not linhas_dia.empty else linhas_dia
+if ld.empty:
+    st.info("Sem indicadores por linha para este dia.")
+else:
+    st.dataframe(
+        ld.sort_values("line_id")[[
+            "line_name", "n_machines", "availability", "worst_machine_availability", "completeness",
+            "n_alert_breach", "pct_out_of_normal", "max_temperature_c", "max_vibration_mm_s",
+            "energy_kwh_est", "machines_critico", "machines_atencao"]],
+        hide_index=True, use_container_width=True,
+        column_config={
+            "line_name": "Linha", "n_machines": "Máquinas",
+            "availability": st.column_config.ProgressColumn("Disponibilidade", min_value=0, max_value=1,
+                                                            format="percent"),
+            "worst_machine_availability": st.column_config.NumberColumn("Pior máquina", format="percent"),
+            "completeness": st.column_config.NumberColumn("Completude", format="percent"),
+            "n_alert_breach": "Alertas",
+            "pct_out_of_normal": st.column_config.NumberColumn("Fora da faixa", format="percent"),
+            "max_temperature_c": st.column_config.NumberColumn("Temp. máx (°C)", format="%.1f"),
+            "max_vibration_mm_s": st.column_config.NumberColumn("Vib. máx (mm/s)", format="%.2f"),
+            "energy_kwh_est": st.column_config.NumberColumn("Energia (kWh)", format="%.0f"),
+            "machines_critico": "Críticas", "machines_atencao": "Em atenção",
+        },
+    )
+    lh = linhas_hora[(linhas_hora["dt"] == dia) & (linhas_hora["line_id"].isin(linhas_sel))]
+    st.altair_chart(
+        alt.Chart(lh).mark_line(point=True).encode(
+            x=alt.X("event_hour:T", title="Hora (UTC)"),
+            y=alt.Y("availability:Q", title="Disponibilidade", axis=alt.Axis(format="%"),
+                    scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color("line_name:N", title="Linha"),
+            tooltip=["line_name:N", "event_hour:T", alt.Tooltip("availability:Q", format=".1%"),
+                     "n_machines_reporting:Q", "n_alert_breach:Q", "max_temperature_c:Q"],
+        ).properties(height=240),
+        use_container_width=True,
+    )
+    st.caption("Disponibilidade: fração das janelas de 15 min em que a máquina reportou todos os "
+               "sensores sem violar o limiar de alerta (ver docs/camadas.md).")
+
+# ── 3. séries por sensor ─────────────────────────────────────────────────────
+st.subheader("3 · Séries horárias por sensor")
 h = horario[(horario["dt"] == dia) & (horario["line_id"].isin(linhas_sel))]
 col_a, col_b = st.columns(2)
 maquina = col_a.selectbox("Máquina", sorted(h["machine_id"].unique()))
@@ -161,7 +209,7 @@ else:
                "Linha azul: média. Tracejado vermelho: limiar de alerta superior.")
 
 # ── 3. qualidade de dados ────────────────────────────────────────────────────
-st.subheader("3 · Qualidade de dados")
+st.subheader("4 · Qualidade de dados")
 if qualidade.empty:
     st.info("Sem métricas de qualidade ainda.")
 else:
