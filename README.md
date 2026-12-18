@@ -14,7 +14,7 @@ Prof. Ricardo Carlini Sperandio
 | Nome | Matrícula | Entrega 1 | Entrega 2 | Entrega 3 |
 |---|---|---|---|---|
 | Cláudio Augusto | 835748 | infraestrutura, simulador, modelagem NoSQL e ingestão Bronze | jobs Spark Silver/Gold, DAG do Airflow, verificações de qualidade e dashboard | briefing, padrões (`AGENTS.md`) e revisão |
-| Henri Ramos | | Decisões de Arquitetura, Revisão | Decisões de Arquitetura, Revisão | Kafka/streaming, detector de anomalias, cliente Open-Meteo, validações de qualidade, ADRs, relatório e roteiro de demo |
+| Henri Ramos | 1485009 | Decisões de Arquitetura, Revisão | Decisões de Arquitetura, Revisão | Kafka/streaming, detector de anomalias, cliente Open-Meteo, validações de qualidade, ADRs, relatório e roteiro de demo |
 
 ---
 

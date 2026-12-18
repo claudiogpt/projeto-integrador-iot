@@ -1,7 +1,7 @@
 # Projeto Integrador — Relatório Técnico Final
 
 **Grupo:** AcmeTech Dados · **Repositório:** https://github.com/claudiogpt/projeto-integrador-iot  
-**Integrantes:** Cláudio Augusto (835748), Henri Ramos ([preencher matrícula])
+**Integrantes:** Cláudio Augusto (835748), Henri Ramos (1485009)
 
 ---
 
