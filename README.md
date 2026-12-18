@@ -3,18 +3,18 @@
 Projeto Integrador de **Integração de Dados II** · PUC Minas · 1º semestre de 2026
 Prof. Ricardo Carlini Sperandio
 
-> **Entrega 2 — Processamento e orquestração.** Jobs Spark Bronze → Silver → Gold,
-> DAG no Airflow com verificações de qualidade e dashboard sobre a camada Gold.
+> **Entrega 3 — Integração final.** Streaming com Kafka KRaft, detector de
+> anomalias em janela deslizante, cliente resiliente Open-Meteo, validações de
+> qualidade registradas na Gold e documentação final.
 >
-> A Entrega 1 (infraestrutura, simulador, catálogo NoSQL e Bronze) continua
-> valendo e está documentada nas seções 6 a 8.
+> As Entregas 1 e 2 continuam valendo e estão documentadas nas seções abaixo.
 
 ## Grupo
 
-| Nome | Matrícula | Entrega 1 | Entrega 2 |
-|---|---|---|---|
-| Cláudio Augusto | 835748 | infraestrutura, simulador, modelagem NoSQL e ingestão Bronze | jobs Spark Silver/Gold, DAG do Airflow, verificações de qualidade e dashboard |
-| Henri Ramos | | Decisões de Arquitetura, Revisão | Decisões de Arquitetura, Revisão |
+| Nome | Matrícula | Entrega 1 | Entrega 2 | Entrega 3 |
+|---|---|---|---|---|
+| Cláudio Augusto | 835748 | infraestrutura, simulador, modelagem NoSQL e ingestão Bronze | jobs Spark Silver/Gold, DAG do Airflow, verificações de qualidade e dashboard | briefing, padrões (`AGENTS.md`) e revisão |
+| Henri Ramos | | Decisões de Arquitetura, Revisão | Decisões de Arquitetura, Revisão | Kafka/streaming, detector de anomalias, cliente Open-Meteo, validações de qualidade, ADRs, relatório e roteiro de demo |
 
 ---
 
@@ -506,6 +506,10 @@ verificações de qualidade do DAG. Quatro blocos, filtrados por dia e linha:
 | [0004](docs/adr/0004-versionamento-do-contrato.md) | Contrato versionado: v1 e v2 validadas lado a lado |
 | [0005](docs/adr/0005-silver-gold-sobrescrita-dinamica.md) | Silver/Gold em Parquet com sobrescrita dinâmica de partição (Delta/Iceberg adiados) |
 | [0006](docs/adr/0006-spark-local-no-airflow.md) | Spark em modo local dentro do Airflow, JARs S3A embutidos na imagem |
+| [0007](docs/adr/0007-kafka-kraft-e-semantica-entrega.md) | Kafka 3.9 em modo KRaft, chave `machine_id`, *at-least-once* + idempotência Bronze |
+| [0008](docs/adr/0008-janelas-watermark-e-streaming.md) | Janelas deslizantes por sensor e watermark de 120 s por `event_time` |
+| [0009](docs/adr/0009-detector-anomalias-regras-e-metricas.md) | Detector em 3 regras (`stuck`, `drift`, `spike`) com limiares do MongoDB |
+| [0010](docs/adr/0010-integracao-api-clima-resiliencia.md) | Open-Meteo com *token bucket*, *retry/backoff+jitter* e fallback `unavailable` |
 
 ## 14. O que mudamos em relação ao starter kit
 
@@ -543,33 +547,113 @@ verificações de qualidade do DAG. Quatro blocos, filtrados por dia e linha:
 
 ## 16. Uso de ferramentas de IA
 
-O enunciado (seção 9) exige a declaração **no relatório técnico**, que é um
-entregável da Entrega 3 — o modelo de relatório reserva a seção 10 para ela.
-Esta seção aqui é um rascunho antecipado dessa declaração, mantido junto ao
-código para não se perder até lá. Ela deve cobrir **todas** as entregas,
-incluindo a 2.
+O enunciado (seção 9) exige a declaração **no relatório técnico** (seção 10).
+Registro consolidado para todo o projeto:
 
-_A preencher: quais ferramentas foram usadas e para quê. Se nenhuma foi usada,
-declarar isso também._
+- **Entrega 1 e Entrega 2:** apoio de assistente de IA (Claude) para estruturar o
+  esqueleto dos scripts Python/Spark, DAG do Airflow, dashboard Streamlit,
+  testes unitários e documentação (`AGENTS.md`, ADRs e README), com validação
+  e execução real pelo grupo.
+- **Entrega 3:** apoio de assistente de IA (Gemini / Antigravity) na
+  implementação dos módulos de streaming Kafka, detector de anomalias, cliente
+  resiliente Open-Meteo, validações de qualidade, testes automatizados, ADRs e
+  rascunho do relatório técnico e roteiro da demonstração; toda a lógica,
+  métricas e decisões arquiteturais foram revisadas e validadas pelo grupo.
 
-## 17. Submissão (checklist do roteiro)
+## 17. Entrega 3 — Streaming, alertas, clima e qualidade
 
-Entrega 1 — tag `entrega-1` (já enviada).
+### 17.1 Streaming com Kafka e detector de anomalias
 
-Entrega 2:
+Tópicos criados automaticamente pelo serviço `kafka-init` (`apache/kafka:3.9.0`
+em modo KRaft): `sensor-readings` (chave `machine_id`, 3 partições),
+`sensor-alerts` (1 partição) e `sensor-readings-dlq` (1 partição).
 
-- [ ] `docker compose up -d --wait` sobe Airflow e dashboard em máquina limpa
-- [ ] Jobs Spark Bronze → Silver → Gold (`spark/jobs/`)
-- [ ] Contrato de cada camada documentado (`docs/camadas.md`)
-- [ ] DAG no Airflow orquestrando o fluxo, com *retries* e verificações de qualidade
-- [ ] Reexecução idempotente (`./scripts/smoke_test_e2.sh`)
-- [ ] Dashboard lendo a Gold
-- [ ] Decisões documentadas (ADR-0005 e ADR-0006)
-- [ ] README atualizado com o passo a passo
-- [ ] Nomes e matrículas do grupo preenchidos, com a contribuição de cada um
-- [ ] Histórico de commits evidenciando a contribuição de cada integrante
-- [ ] Tag `entrega-2` criada e enviada
+Produtor em tempo real (com anomalia forçada para demonstração ao vivo):
 
 ```sh
-git tag -a entrega-2 -m "Entrega 2 — Processamento e orquestração" && git push origin entrega-2
+python simulator/simulator.py --machines 6 --lines 2 --interval 1 --realtime --force-anomaly spike --force-machine M-001 | python streaming/producer.py
 ```
+
+Consumidor de streaming (`stream-processor` no Compose, ou manual):
+
+```sh
+python streaming/stream_processor.py --engine python
+# ou com Spark Structured Streaming (janela deslizante + watermark):
+python streaming/stream_processor.py --engine spark --once
+```
+
+Avaliação do detector contra o gabarito (`injected_anomaly` / `anomaly_type`,
+usado **apenas** na métrica, nunca na detecção):
+
+```sh
+python streaming/evaluate_detector.py --machines 6 --lines 2 --interval 60 --seed 20260301
+```
+
+Saída real da execução sobre 1 dia completo (34.560 leituras):
+
+```
+Avaliação do detector (34560 leituras, 1257 alertas):
+  Global (qualquer anomalia): precisão=99.52%  recall=73.24%  F1=84.38%  (TP=1251 FP=6 FN=457)
+  spike : suporte=   51  prec=97.92%  rec=92.16%  F1=94.95%  | episódios=25 (rec_ep=100.00%)
+  drift : suporte= 1009  prec=98.62%  rec=63.83%  F1=77.50%  | episódios=28 (rec_ep=96.43%)
+  stuck : suporte=  648  prec=100.00%  rec=85.80%  F1=92.36%  | episódios=23 (rec_ep=100.00%)
+```
+
+### 17.2 Integração por API externa (Open-Meteo)
+
+Coleta horária para Belo Horizonte (`-19.92, -43.94`) com *token bucket*,
+*retry* exponencial + *jitter*, validação via `contracts/weather_reading.v1.schema.json`
+e degradação graciosa:
+
+```sh
+python integrations/weather_client.py --date 2026-03-01
+python integrations/weather_client.py --date 2026-03-01 --simulate-failure
+```
+
+Saídas reais observadas:
+
+```
+clima dt=2026-03-01: status=ok tentativas=1 linhas=24
+clima dt=2026-03-01: status=unavailable tentativas=1 linhas=24 motivo=Falha simulada da API externa (--simulate-failure)
+```
+
+### 17.3 Validações explícitas de qualidade
+
+```sh
+python quality/validations.py --date 2026-03-01
+```
+
+Saída real observada na camada de clima (`dt=2026-03-01`):
+
+```
+  ok     [weather_entry/schema] contrato_json_clima: 0 registro(s) inválidos em 24
+  ok     [weather_entry/range] faixa_fisica_clima: 0 hora(s) fora da faixa física climática
+  ok     [weather_entry/completeness] completude_horaria_clima: 24/24 horas (24 ok, 0 unavailable)
+```
+
+Testes unitários sem Docker (`pytest` em ambiente Windows sem Java 17/21):
+
+```
+.venv\Scripts\python.exe -m pytest -q tests/test_ingest.py tests/test_simulator.py tests/test_detector.py tests/test_weather_client.py tests/test_streaming.py tests/test_quality_validations.py
+.............................................                            [100%]
+45 passed in 3.24s
+```
+
+Smoke test ponta a ponta da Entrega 3 (contra `docker compose up -d --wait`):
+
+```sh
+./scripts/smoke_test_e3.sh 2026-03-01
+```
+
+## 18. Submissão (checklist do roteiro)
+
+Entrega 1 — tag `entrega-1` (já enviada).
+Entrega 2 — tag `entrega-2` (já enviada).
+
+Entrega 3:
+
+- [x] Código de streaming Kafka KRaft, detector, API Open-Meteo e validações
+- [x] ADRs 0007 a 0010 e contratos `sensor_alert.v1` e `weather_reading.v1`
+- [x] `docs/camadas.md`, `AGENTS.md`, `README.md`, `docs/relatorio_final.md`, `docs/roteiro_demo.md`
+- [ ] Rodar `./scripts/smoke_test.sh`, `./scripts/smoke_test_e2.sh` e `./scripts/smoke_test_e3.sh` em máquina com Docker Compose
+- [ ] Exportar `docs/relatorio_final.md` e `docs/roteiro_demo.md` para PDF, gravar vídeo de plano B e abrir PR para `main` + tag `entrega-3`

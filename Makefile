@@ -1,7 +1,8 @@
 # Atalhos para os comandos do README. Tudo aqui é opcional: cada alvo é um
 # comando único, que pode ser copiado e colado.
 .PHONY: help env env-spark up down clean seed queries simulate ingest test smoke \
-	pipeline silver gold quality smoke-e2 dashboard
+	pipeline silver gold quality smoke-e2 dashboard \
+	weather quality-entry evaluate-detector stream-producer stream-processor smoke-e3
 
 PY ?= .venv/bin/python
 MACHINES ?= 6
@@ -72,3 +73,22 @@ smoke-e2:  ## teste ponta a ponta da Entrega 2 (DAG, idempotência, dashboard)
 
 dashboard:  ## roda o dashboard fora do Docker (http://localhost:8501)
 	$(PY) -m streamlit run dashboard/app.py
+
+# ── Entrega 3 ────────────────────────────────────────────────────────────────
+weather:  ## busca clima Open-Meteo e grava Bronze/Silver de clima
+	$(PY) integrations/weather_client.py --date $(DIA)
+
+quality-entry:  ## executa validações explícitas de schema, faixa e completude
+	$(PY) quality/validations.py --date $(DIA)
+
+evaluate-detector:  ## mede precisão, recall e F1 do detector contra o gabarito
+	$(PY) streaming/evaluate_detector.py --machines $(MACHINES) --lines $(LINES) --interval $(INTERVAL)
+
+stream-producer:  ## envia leituras em tempo real do simulador para o Kafka
+	$(PY) simulator/simulator.py --machines $(MACHINES) --lines $(LINES) --interval 1 --realtime | $(PY) streaming/producer.py
+
+stream-processor:  ## executa o consumidor de streaming (Kafka -> alertas + Bronze)
+	$(PY) streaming/stream_processor.py --engine python
+
+smoke-e3:  ## teste ponta a ponta da Entrega 3 (Kafka, alertas, API clima, qualidade)
+	./scripts/smoke_test_e3.sh $(DIA)

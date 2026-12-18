@@ -18,6 +18,12 @@ particionadas por `dt` = **data UTC do `event_time`** (layout Hive, `dt=AAAA-MM-
 | Gold | `gold/line_hourly` | linha de produção × hora | `line_id`, `event_hour` | `spark/jobs/silver_to_gold.py` | idem |
 | Gold | `gold/line_daily` | linha de produção × dia | `line_id`, `dt` | `spark/jobs/silver_to_gold.py` | idem |
 | Gold | `gold/data_quality_daily` | dia | `dt` | `spark/jobs/silver_to_gold.py` | idem |
+| Bronze (clima) | `bronze/weather_readings` | hora × dia (`AcmeTech BH`) | `observed_hour` | `integrations/weather_client.py` | sobrescrita idempotente da partição `dt` |
+| Silver (clima) | `silver/weather_hourly` | hora × dia (`AcmeTech BH`) | `observed_hour` | `integrations/weather_client.py` | idem |
+| Gold (clima) | `gold/weather_correlation_hourly` | linha × hora | `line_id`, `event_hour` | `spark/jobs/silver_to_gold.py` | sobrescrita dinâmica da partição `dt` |
+| Gold (alertas) | `gold/sensor_alerts` | alerta emitido no streaming | `alert_id` | `streaming/stream_processor.py` | append por micro-lote `part-<batch>.parquet` |
+| Gold (qualidade) | `gold/data_quality_runs` | dia × camada × regra | `dt`, `layer`, `check_name` | `quality/validations.py` / `quality_checks.py` | mesclar → deduplicar → sobrescrever `dt` |
+| Quarentena (stream) | `quarantine/streaming_sensor_readings` | mensagem inválida no Kafka | `batch_id` | `streaming/stream_processor.py` | JSON Lines por micro-lote |
 
 **Reprocessamento (backfill):** todo job aceita `--dates AAAA-MM-DD[,…]` e só
 reescreve essas partições. Rodar de novo um dia produz exatamente o mesmo
@@ -205,3 +211,56 @@ operando além do limite de segurança.
 | `reject_reasons` | map<string, bigint> | contagem por `dq_issue` |
 | `reject_rate` | double | `rejected_rows / (silver_rows + rejected_rows)` |
 | `dt` | date | partição |
+
+---
+
+## Entrega 3 — Tópicos Kafka e novas tabelas
+
+### Tópicos Kafka (`apache/kafka:3.9.0`, modo KRaft)
+
+| Tópico | Partições | Chave | Contrato | Produtor → Consumidor |
+|---|---|---|---|---|
+| `sensor-readings` | 3 | `machine_id` (ou `invalid`) | `contracts/sensor_reading.v{1,2}.schema.json` | `streaming/producer.py` → `streaming/stream_processor.py` |
+| `sensor-alerts` | 1 | `machine_id` | `contracts/sensor_alert.v1.schema.json` | `streaming/stream_processor.py` → consumidores/demo |
+| `sensor-readings-dlq` | 1 | `dlq` | envelope `{batch_id, error, raw, quarantined_at}` | `streaming/stream_processor.py` |
+
+### `bronze/weather_readings` e `silver/weather_hourly` — hora × dia
+
+Contrato de entrada: `contracts/weather_reading.v1.schema.json`. Em falha da API
+Open-Meteo, as 24 horas do dia são gravadas com `weather_status = "unavailable"` e
+`error_reason` preenchido.
+
+| Coluna | Tipo | Significado |
+|---|---|---|
+| `schema_version` | int32 | versão do contrato (`1`) |
+| `plant` | string | nome da planta (`AcmeTech BH`) |
+| `latitude`, `longitude` | double | coordenadas (`-19.92`, `-43.94`) |
+| `observed_hour` | timestamp (UTC) | hora da observação |
+| `weather_status` | string | `ok` ou `unavailable` |
+| `temperature_c`, `relative_humidity_pct`, `precipitation_mm`, `wind_speed_kmh`, `weather_code` | double / int32 | variáveis meteorológicas (nulas se `unavailable`) |
+| `source_url`, `error_reason` | string | linhagem da URL ou motivo da falha |
+| `fetched_at` | timestamp (UTC) | instante da coleta |
+
+### `gold/sensor_alerts` — alertas de streaming
+
+| Coluna | Tipo | Significado |
+|---|---|---|
+| `schema_version` | int32 | versão (`1`) |
+| `alert_id`, `reading_id` | string | UUID do alerta e da leitura gatilho |
+| `rule`, `severity` | string | `spike` / `drift` / `stuck`; `warning` / `critical` |
+| `line_id`, `machine_id`, `sensor_id`, `sensor_type`, `unit` | string | identificação |
+| `value`, `baseline_mean`, `threshold_min`, `threshold_max` | double | valor medido e referências do catálogo |
+| `event_time`, `detected_at`, `latency_ms` | timestamp / double | timestamps UTC e latência de detecção |
+| `window_start`, `window_end`, `window_size`, `stddev_in_window`, `slope_in_window` | string / int32 / double | contexto da janela deslizante |
+| `message` | string | descrição legível do alerta |
+
+### `gold/weather_correlation_hourly` — linha × hora
+
+Enriquece `gold/line_hourly` com `ambient_temperature_c`, `ambient_humidity_pct`,
+`ambient_precipitation_mm`, `ambient_wind_kmh`, `weather_status` e `weather_error_reason`.
+
+### `gold/data_quality_runs` — dia × camada × regra
+
+Registro persistido de cada validação de qualidade (schema, faixa, completude e
+reconciliação): `dt`, `layer`, `category`, `check_name`, `passed`, `total_records`,
+`invalid_records`, `completeness`, `detail`, `checked_at`.
