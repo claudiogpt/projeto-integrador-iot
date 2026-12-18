@@ -101,6 +101,20 @@ with DAG(
         bash_command=f"cd {PROJECT} && python ingest/ingest_bronze.py {ARQUIVO}",
     )
 
+    ingest_weather = BashOperator(
+        task_id="ingest_weather",
+        doc_md="Consulta Open-Meteo com retry/rate limit e grava clima Bronze/Silver (nunca falha o DAG).",
+        bash_command=f"cd {PROJECT} && python integrations/weather_client.py --date {DIA}",
+        retries=0,
+    )
+
+    quality_entry = BashOperator(
+        task_id="quality_entry",
+        doc_md="Valida schema, faixa e completude na entrada da Bronze e Clima e registra em Gold.",
+        bash_command=f"cd {PROJECT} && python quality/validations.py --date {DIA}",
+        retries=0,
+    )
+
     bronze_to_silver = BashOperator(
         task_id="bronze_to_silver",
         doc_md="Spark: dedupe, conformidade com o catálogo e enriquecimento.",
@@ -127,5 +141,6 @@ with DAG(
         bash_command=f"rm -f {ARQUIVO}",
     )
 
-    [seed_catalog, simulate] >> ingest_bronze >> bronze_to_silver >> silver_to_gold >> quality_checks
+    [seed_catalog, simulate] >> ingest_bronze
+    [ingest_bronze, ingest_weather] >> quality_entry >> bronze_to_silver >> silver_to_gold >> quality_checks
     quality_checks >> cleanup
