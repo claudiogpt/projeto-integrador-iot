@@ -23,26 +23,32 @@ testes de qualidade.
 | `docker-compose.yml` | toda a infraestrutura; sobe com `docker compose up -d --wait` | 1, 2 |
 | `.env.example` | modelo de credenciais (o `.env` nunca vai para o Git) | 1, 2 |
 | `contracts/sensor_reading.v{1,2}.schema.json` | contrato JSON Schema da leitura de sensor | 1 |
-| `simulator/simulator.py` | gerador de leituras (JSON Lines em stdout), com anomalias e registros inválidos | 1 |
+| `contracts/sensor_alert.v1.schema.json` | contrato JSON Schema de alertas de anomalia | 3 |
+| `contracts/weather_reading.v1.schema.json` | contrato JSON Schema de observação climática | 3 |
+| `simulator/simulator.py` | gerador de leituras (JSON Lines em stdout), com anomalias (`--force-anomaly` para demo) e inválidos | 1, 3 |
 | `ingest/ingest_bronze.py` | valida o contrato, grava a Bronze em Parquet (idempotente) e a quarentena | 1 |
 | `catalog/seed_catalog.py`, `catalog/example_queries.py` | catálogo NoSQL (MongoDB) e consultas com `explain()` | 1 |
-| `spark/common.py` | SparkSession com S3A, caminhos das tabelas, catálogo achatado | 2 |
+| `streaming/` (`producer.py`, `detector.py`, `stream_processor.py`, `evaluate_detector.py`) | produtor Kafka, detector em janela deslizante, consumidor e avaliação contra gabarito | 3 |
+| `integrations/weather_client.py` | cliente Open-Meteo com token bucket, retry/backoff+jitter e fallback `unavailable` | 3 |
+| `quality/validations.py` | validações explícitas de schema, faixa e completude com registro em Gold | 3 |
+| `spark/common.py` | SparkSession com S3A, caminhos das tabelas, catálogo achatado | 2, 3 |
 | `spark/jobs/bronze_to_silver.py` | dedupe, padronização de unidades, conformidade com o catálogo | 2 |
-| `spark/jobs/silver_to_gold.py` | `sensor_hourly`, `machine_daily`, `line_hourly`, `line_daily`, `data_quality_daily` | 2 |
-| `spark/jobs/quality_checks.py` | reconciliação Silver × Gold; falha o DAG se divergir | 2 |
-| `airflow/Dockerfile`, `airflow/dags/acmetech_lakehouse.py` | Airflow 3.1 + Java + PySpark; DAG diário | 2 |
-| `dashboard/app.py` | Streamlit; lê **só** a Gold | 2 |
-| `tests/` | testes unitários (pytest), sem Docker | 1, 2 |
-| `scripts/smoke_test.sh`, `scripts/smoke_test_e2.sh` | testes ponta a ponta contra a plataforma no ar | 1, 2 |
-| `docs/camadas.md` | **contrato de cada camada**: grão, chave, partição, esquema | 2 |
+| `spark/jobs/silver_to_gold.py` | `sensor_hourly`, `machine_daily`, `line_hourly`, `line_daily`, `data_quality_daily`, `weather_correlation_hourly` | 2, 3 |
+| `spark/jobs/quality_checks.py` | reconciliação Silver × Gold; falha o DAG se divergir e registra em `data_quality_runs` | 2, 3 |
+| `airflow/Dockerfile`, `airflow/dags/acmetech_lakehouse.py` | Airflow 3.1 + Java + PySpark + confluent-kafka; DAG diário com clima e validações | 2, 3 |
+| `dashboard/app.py` | Streamlit; lê **só** a Gold (incluindo alertas, clima e `data_quality_runs`) | 2, 3 |
+| `tests/` | testes unitários (pytest), sem Docker | 1, 2, 3 |
+| `scripts/smoke_test.sh`, `smoke_test_e2.sh`, `smoke_test_e3.sh` | testes ponta a ponta contra a plataforma no ar | 1, 2, 3 |
+| `docs/camadas.md` | **contrato de cada camada e tópicos Kafka**: grão, chave, partição, esquema | 2, 3 |
 | `docs/modelagem_nosql.md` | padrões de acesso e modelo do catálogo | 1 |
-| `docs/adr/` | decisões de arquitetura (ADR-0001 a 0006) | 1, 2 |
+| `docs/adr/` | decisões de arquitetura (ADR-0001 a 0010) | 1, 2, 3 |
 
 ## 3. Versões fixadas (não trocar sem ADR)
 
 SeaweedFS 4.47 (S3) · MongoDB 7.0.25 · Postgres 16 (metadados do Airflow) ·
 Airflow 3.1.8 (Python 3.12) · PySpark 4.0.1 · hadoop-aws 3.4.1 + AWS SDK
-bundle 2.24.6 · Java 17 (Temurin) · Streamlit 1.68.0 · Python 3.12 no host.
+bundle 2.24.6 · Java 17 (Temurin) · Apache Kafka 3.9.0 (KRaft) ·
+confluent-kafka 2.8.0 · Streamlit 1.68.0 · Python 3.12 no host.
 Toda imagem Docker tem tag fixa; nada de `latest`.
 
 ## 4. Padrões obrigatórios
@@ -52,8 +58,13 @@ entrada produz o mesmo resultado, sem duplicar. Os mecanismos atuais:
 - Bronze: ler → mesclar → deduplicar por `reading_id` → sobrescrever a partição (ADR-0003).
 - Silver/Gold: sobrescrita dinâmica de partição `dt` (ADR-0005).
 - Simulador no DAG: semente derivada do dia → mesmos `reading_id`.
-- Streaming (Entrega 3): o mesmo princípio vale para reprocessar um tópico ou
-  reiniciar um consumidor (offsets/checkpoints e escrita por chave).
+- **Streaming (Entrega 3):** o mesmo princípio vale para reprocessar um tópico ou
+  reiniciar um consumidor (offsets/checkpoints e escrita por chave). Tópicos
+  fixos do projeto: `sensor-readings` (chave `machine_id`, 3 partições),
+  `sensor-alerts` (1 partição) e `sensor-readings-dlq` (1 partição).
+- **API externa de clima (Entrega 3):** falha da Open-Meteo nunca derruba o
+  DAG ou o pipeline; registra 24 horas com `weather_status="unavailable"` e
+  `error_reason`. `WEATHER_API_BASE_URL` permite apontar mock ou simular falha.
 
 **Particionamento por `dt` = data UTC do `event_time`** (não da ingestão),
 layout Hive `dt=AAAA-MM-DD/`.
@@ -101,10 +112,11 @@ Docker. I/O fica nas pontas (`run`, `main`).
 ## 6. Como verificar antes de abrir PR
 
 ```sh
-.venv/bin/python -m pytest -q tests          # 32 testes hoje; precisam continuar passando
+.venv/bin/python -m pytest -q tests          # 55 testes (45 unitários + 10 Spark)
 docker compose up -d --wait                  # sobe tudo (primeira vez constrói imagens)
 ./scripts/smoke_test.sh                      # Entrega 1
 ./scripts/smoke_test_e2.sh 2026-03-01        # Entrega 2 (dispara o DAG pelo Airflow)
+./scripts/smoke_test_e3.sh 2026-03-01        # Entrega 3 (Kafka, alertas, clima, qualidade)
 ```
 
 Testes do Spark fora do Docker exigem `pip install -r requirements-spark.txt`

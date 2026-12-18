@@ -66,6 +66,9 @@ horario = gold("sensor_hourly")
 qualidade = gold("data_quality_daily")
 linhas_dia = gold("line_daily")
 linhas_hora = gold("line_hourly")
+alertas_df = gold("sensor_alerts")
+clima_df = gold("weather_correlation_hourly")
+qualidade_runs = gold("data_quality_runs")
 
 st.title("AcmeTech · Plataforma de Dados IoT")
 if diario.empty:
@@ -237,3 +240,54 @@ else:
     st.caption("Registros que violam o contrato JSON nem chegam à Bronze (quarentena da "
                "ingestão); aqui aparecem as leituras válidas no contrato, mas reprovadas "
                "na conformidade com o catálogo durante o Bronze → Silver.")
+
+if not qualidade_runs.empty:
+    qr = qualidade_runs[qualidade_runs["dt"] == dia]
+    if not qr.empty:
+        st.markdown("**Execuções de qualidade registradas na entrada e saída das camadas**")
+        st.dataframe(
+            qr[["layer", "category", "check_name", "passed", "total_records",
+                "invalid_records", "completeness", "detail"]],
+            hide_index=True,
+            use_container_width=True,
+        )
+
+# ── 5. streaming: alertas e clima (Entrega 3) ────────────────────────────────
+st.subheader("5 · Alertas de streaming e enriquecimento climático")
+col_al, col_cl = st.columns(2)
+with col_al:
+    if alertas_df.empty:
+        st.info("Nenhum alerta de streaming gravado ainda (`gold/sensor_alerts`).")
+    else:
+        al_dia = alertas_df[alertas_df["dt"] == dia]
+        st.metric("Alertas emitidos no dia", len(al_dia))
+        if not al_dia.empty:
+            st.dataframe(
+                al_dia.sort_values("detected_at", ascending=False)[[
+                    "event_time", "machine_id", "sensor_id", "rule",
+                    "severity", "value", "latency_ms", "message"
+                ]].head(20),
+                hide_index=True,
+                use_container_width=True,
+            )
+
+with col_cl:
+    if clima_df.empty:
+        st.info("Sem correlação climática ainda (`gold/weather_correlation_hourly`).")
+    else:
+        cl_dia = clima_df[(clima_df["dt"] == dia) & (clima_df["line_id"].isin(linhas_sel))]
+        if not cl_dia.empty:
+            status_clima = ", ".join(sorted(cl_dia["weather_status"].dropna().unique()))
+            st.metric("Status da API de clima", status_clima or "unavailable")
+            ok_clima = cl_dia[cl_dia["weather_status"] == "ok"]
+            if not ok_clima.empty:
+                st.altair_chart(
+                    alt.Chart(ok_clima).mark_line(point=True).encode(
+                        x=alt.X("event_hour:T", title="Hora (UTC)"),
+                        y=alt.Y("ambient_temperature_c:Q", title="Temp. ambiente (°C)"),
+                        tooltip=["line_name:N", "event_hour:T",
+                                 "ambient_temperature_c:Q", "ambient_humidity_pct:Q",
+                                 "avg_temperature_c:Q"],
+                    ).properties(height=240),
+                    use_container_width=True,
+                )

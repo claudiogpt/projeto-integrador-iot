@@ -48,8 +48,10 @@ from spark.common import (  # noqa: E402
     GOLD_LINE_HOURLY,
     GOLD_MACHINE_DAILY,
     GOLD_SENSOR_HOURLY,
+    GOLD_WEATHER_CORRELATION,
     SILVER_REJECTS,
     SILVER_TABLE,
+    WEATHER_SILVER_TABLE,
     build_spark,
     default_lake_root,
     lake_path,
@@ -280,6 +282,29 @@ def read_optional(spark: SparkSession, path: str, dates: list[str] | None) -> Da
     return frame.where(F.col("dt").cast("string").isin(dates)) if dates else frame
 
 
+def weather_correlation_hourly(lines_hourly: DataFrame, weather: DataFrame) -> DataFrame:
+    """Enriquece line_hourly com variáveis climáticas da hora (Entrega 3)."""
+    w = (
+        weather
+        .withColumn("event_hour", F.date_trunc("hour", F.col("observed_hour").cast("timestamp")))
+        .select(
+            "dt",
+            "event_hour",
+            "weather_status",
+            F.col("temperature_c").alias("ambient_temperature_c"),
+            F.col("relative_humidity_pct").alias("ambient_humidity_pct"),
+            F.col("precipitation_mm").alias("ambient_precipitation_mm"),
+            F.col("wind_speed_kmh").alias("ambient_wind_kmh"),
+            F.col("error_reason").alias("weather_error_reason"),
+        )
+    )
+    joined = lines_hourly.join(w, ["dt", "event_hour"], "left")
+    return joined.withColumn(
+        "weather_status",
+        F.coalesce(F.col("weather_status"), F.lit("unavailable")),
+    )
+
+
 def write(frame: DataFrame, path: str) -> None:
     frame.repartition("dt").write.mode("overwrite").partitionBy("dt").parquet(path)
 
@@ -290,6 +315,7 @@ def run(spark: SparkSession, lake_root: str, dates: list[str] | None) -> dict:
         silver = silver.where(F.col("dt").cast("string").isin(dates))
     silver = silver.cache()
     rejects = read_optional(spark, lake_path(lake_root, SILVER_REJECTS), dates)
+    weather = read_optional(spark, lake_path(lake_root, WEATHER_SILVER_TABLE), dates)
 
     windows = machine_windows(silver).cache()
     hourly = sensor_hourly(silver).cache()
@@ -303,9 +329,17 @@ def run(spark: SparkSession, lake_root: str, dates: list[str] | None) -> dict:
     write(lines_hourly, lake_path(lake_root, GOLD_LINE_HOURLY))
     write(lines_daily, lake_path(lake_root, GOLD_LINE_DAILY))
     write(quality, lake_path(lake_root, GOLD_DATA_QUALITY))
+
+    weather_rows = 0
+    if weather is not None:
+        w_corr = weather_correlation_hourly(lines_hourly, weather).cache()
+        write(w_corr, lake_path(lake_root, GOLD_WEATHER_CORRELATION))
+        weather_rows = w_corr.count()
+
     return {"sensor_hourly": hourly.count(), "machine_daily": daily.count(),
             "line_hourly": lines_hourly.count(), "line_daily": lines_daily.count(),
-            "data_quality_daily": quality.count(), "silver": silver.count()}
+            "data_quality_daily": quality.count(), "weather_correlation_hourly": weather_rows,
+            "silver": silver.count()}
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

@@ -23,11 +23,16 @@ from pyspark.sql import types as T
 BRONZE_TABLE = "bronze/sensor_readings"
 SILVER_TABLE = "silver/sensor_readings"
 SILVER_REJECTS = "quarantine/silver_sensor_readings"
+WEATHER_BRONZE_TABLE = "bronze/weather_readings"
+WEATHER_SILVER_TABLE = "silver/weather_hourly"
 GOLD_SENSOR_HOURLY = "gold/sensor_hourly"
 GOLD_MACHINE_DAILY = "gold/machine_daily"
 GOLD_DATA_QUALITY = "gold/data_quality_daily"
 GOLD_LINE_HOURLY = "gold/line_hourly"
 GOLD_LINE_DAILY = "gold/line_daily"
+GOLD_WEATHER_CORRELATION = "gold/weather_correlation_hourly"
+GOLD_ALERTS = "gold/sensor_alerts"
+GOLD_QUALITY_RUNS = "gold/data_quality_runs"
 
 # Uma linha por sensor do catálogo. Esquema explícito, como na Bronze.
 CATALOG_SCHEMA = T.StructType([

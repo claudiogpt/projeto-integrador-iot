@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://acmetech.example/contracts/weather_reading/v1",
+  "title": "WeatherReading",
+  "description": "Hourly weather observation for AcmeTech BH plant from external API (Open-Meteo), including graceful fallback status.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "plant",
+    "latitude",
+    "longitude",
+    "observed_hour",
+    "weather_status",
+    "fetched_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "plant": {
+      "type": "string",
+      "minLength": 1
+    },
+    "latitude": {
+      "type": "number",
+      "minimum": -90,
+      "maximum": 90
+    },
+    "longitude": {
+      "type": "number",
+      "minimum": -180,
+      "maximum": 180
+    },
+    "observed_hour": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "weather_status": {
+      "enum": [
+        "ok",
+        "unavailable"
+      ]
+    },
+    "temperature_c": {
+      "type": ["number", "null"]
+    },
+    "relative_humidity_pct": {
+      "type": ["number", "null"]
+    },
+    "precipitation_mm": {
+      "type": ["number", "null"]
+    },
+    "wind_speed_kmh": {
+      "type": ["number", "null"]
+    },
+    "weather_code": {
+      "type": ["integer", "null"]
+    },
+    "source_url": {
+      "type": ["string", "null"]
+    },
+    "error_reason": {
+      "type": ["string", "null"]
+    },
+    "fetched_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

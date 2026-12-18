@@ -114,6 +114,32 @@ def main(argv: list[str]) -> None:
 
     for name, ok, detail in results:
         print(f"  {'ok    ' if ok else 'FALHOU'} {name} ({detail})")
+
+    # Registra os resultados na camada Gold quando executando em S3 ou disco.
+    if args.dates:
+        from datetime import datetime, timezone
+        from quality.validations import persist_quality_runs
+
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        for dt in parse_dates(args.dates) or []:
+            records = [
+                {
+                    "dt": dt,
+                    "layer": "gold_reconciliation",
+                    "category": "reconciliation",
+                    "check_name": name.replace(" ", "_")[:48],
+                    "passed": bool(ok),
+                    "total_records": 1,
+                    "invalid_records": 0 if ok else 1,
+                    "completeness": 1.0 if ok else 0.0,
+                    "detail": detail,
+                    "checked_at": now,
+                }
+                for name, ok, detail in results
+            ]
+            local_path = None if lake_root.startswith("s3a://") else Path(lake_root)
+            persist_quality_runs(records, lake_local=local_path)
+
     if not all(ok for _, ok, _ in results):
         raise SystemExit(1)
 
