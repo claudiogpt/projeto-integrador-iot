@@ -115,7 +115,7 @@ services:
   # local[*] dentro deste contêiner — ADR-0006.
   airflow:
     build: ./airflow
-    image: acmetech/airflow-spark:e2
+    image: acmetech/airflow-spark:e3
     command: standalone
     depends_on:
       airflow-db:
@@ -143,6 +143,7 @@ services:
       S3_BUCKET: ${S3_BUCKET:?}
       MONGO_DB: ${MONGO_DB:-acmetech}
       MONGO_URI: mongodb://${MONGO_USER:?}:${MONGO_PASSWORD:?}@catalog-db:27017/?authSource=admin
+      WEATHER_API_BASE_URL: ${WEATHER_API_BASE_URL:-}
       SPARK_DRIVER_MEMORY: 2g
     ports:
       - "8080:8080"   # UI do Airflow
@@ -159,7 +160,7 @@ services:
 
   dashboard:
     build: ./dashboard
-    image: acmetech/dashboard:e2
+    image: acmetech/dashboard:e3
     depends_on:
       object-storage:
         condition: service_healthy
@@ -171,8 +172,85 @@ services:
     ports:
       - "8501:8501"   # dashboard
 
+  # ── Entrega 3 ──────────────────────────────────────────────────────────────
+
+  # Apache Kafka 3.9 em modo KRaft (sem ZooKeeper) com heap reduzido.
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:29092,CONTROLLER://:9093,EXTERNAL://:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka-data:/tmp/kraft-combined-logs
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic sensor-readings --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic sensor-alerts --partitions 1 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic sensor-readings-dlq --partitions 1 --replication-factor 1
+        echo "tópicos Kafka prontos"
+    restart: "no"
+
+  stream-processor:
+    build: ./airflow
+    image: acmetech/airflow-spark:e3
+    entrypoint: ["python", "/opt/acmetech/streaming/stream_processor.py", "--engine", "python"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      object-storage:
+        condition: service_healthy
+      catalog-db:
+        condition: service_healthy
+      lakehouse-bootstrap:
+        condition: service_completed_successfully
+    environment:
+      ACMETECH_HOME: /opt/acmetech
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC_READINGS: ${KAFKA_TOPIC_READINGS:-sensor-readings}
+      KAFKA_TOPIC_ALERTS: ${KAFKA_TOPIC_ALERTS:-sensor-alerts}
+      KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ:-sensor-readings-dlq}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      S3_ENDPOINT: http://object-storage:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+      S3_BUCKET: ${S3_BUCKET:?}
+      MONGO_DB: ${MONGO_DB:-acmetech}
+      MONGO_URI: mongodb://${MONGO_USER:?}:${MONGO_PASSWORD:?}@catalog-db:27017/?authSource=admin
+    volumes:
+      - ./:/opt/acmetech:ro
+    restart: unless-stopped
+
 volumes:
   object-data:
   mongo-data:
   airflow-db-data:
   airflow-logs:
+  kafka-data:

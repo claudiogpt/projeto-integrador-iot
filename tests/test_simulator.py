@@ -101,3 +101,20 @@ def test_frota_distribui_maquinas_entre_as_linhas():
     assert frota[1] == ("L-02", "M-002")
     assert len(frota) == 6
     assert len({line for line, _ in frota}) == 2
+
+
+@pytest.mark.parametrize("kind", ["spike", "drift", "stuck"])
+def test_force_anomaly_dispara_episodio_deterministico(validator, kind):
+    saida = run(
+        "--machines", "2", "--lines", "1", "--count", "48", "--seed", "10",
+        "--anomaly-rate", "0", "--force-anomaly", kind,
+        "--force-machine", "M-001", "--force-sensor-type", "temperature",
+    )
+    for payload, _ in saida:
+        assert not list(validator.iter_errors(payload))
+    forcados = [
+        p for p, _ in saida
+        if p["sensor_id"] == "M-001-TMP" and p.get("injected_anomaly")
+    ]
+    assert forcados, f"esperava episódio forçado de {kind}"
+    assert all(p.get("anomaly_type") == kind for p in forcados)

@@ -110,16 +110,18 @@ def normal_reading(
     }
 
 
-def start_episode(rng: random.Random) -> Episode:
-    kind = rng.choice(list(ANOMALY_KINDS))
-    low, high = ANOMALY_KINDS[kind]
-    total = rng.randint(low, high)
+def start_episode(rng: random.Random, kind: str | None = None) -> Episode:
+    forced = kind is not None
+    chosen = kind or rng.choice(list(ANOMALY_KINDS))
+    low, high = ANOMALY_KINDS[chosen]
+    total = max(low, 3) if forced and chosen == "spike" else rng.randint(low, high)
+    magnitude = rng.uniform(6.0, 9.0) if forced else rng.uniform(4.0, 9.0)
     return Episode(
-        kind=kind,
+        kind=chosen,
         remaining=total,
         total=total,
-        direction=rng.choice((-1, 1)),
-        magnitude=rng.uniform(4.0, 9.0),  # em desvios-padrão do sensor
+        direction=1 if forced else rng.choice((-1, 1)),
+        magnitude=magnitude,  # em desvios-padrão do sensor
     )
 
 
@@ -218,6 +220,10 @@ def generate(args: argparse.Namespace):
     event_time = datetime.now(timezone.utc) if args.start is None else args.start
     episodes: dict[str, Episode] = {}
     emitted = 0
+    force_anomaly = getattr(args, "force_anomaly", None)
+    force_machine = getattr(args, "force_machine", "M-001")
+    force_sensor_type = getattr(args, "force_sensor_type", "temperature")
+    forced_pending = force_anomaly is not None
 
     while args.count is None or emitted < args.count:
         for line_id, machine_id in fleet:
@@ -226,7 +232,15 @@ def generate(args: argparse.Namespace):
                 key = reading["sensor_id"]
 
                 episode = episodes.get(key)
-                if episode is None and rng.random() < args.anomaly_rate:
+                if (
+                    episode is None
+                    and forced_pending
+                    and machine_id == force_machine
+                    and sensor_type == force_sensor_type
+                ):
+                    episode = episodes[key] = start_episode(rng, kind=force_anomaly)
+                    forced_pending = False
+                elif episode is None and rng.random() < args.anomaly_rate:
                     episode = episodes[key] = start_episode(rng)
                 if episode is not None:
                     reading = inject_anomaly(reading, episode, rng)
@@ -284,6 +298,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="dorme --interval segundos entre as rodadas")
     parser.add_argument("--stats", action="store_true",
                         help="imprime um resumo por tipo de anomalia em stderr ao final")
+    parser.add_argument("--force-anomaly", choices=sorted(ANOMALY_KINDS), default=None,
+                        help="força um episódio imediato deste tipo (uso em demo ao vivo)")
+    parser.add_argument("--force-machine", default="M-001",
+                        help="máquina alvo de --force-anomaly")
+    parser.add_argument("--force-sensor-type", choices=list(SENSOR_PROFILES), default="temperature",
+                        help="tipo de sensor alvo de --force-anomaly")
     return parser.parse_args(argv)
 
 

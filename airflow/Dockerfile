@@ -16,7 +16,7 @@ ENV PATH="${JAVA_HOME}/bin:${PATH}"
 # Só o que falta na imagem base; o resto (boto3, pyarrow, jsonschema,
 # python-dotenv) já vem com o Airflow e não é reinstalado para não quebrar
 # as constraints dele.
-RUN pip install --no-cache-dir pyspark==4.0.1 pymongo==4.18.1
+RUN pip install --no-cache-dir pyspark==4.0.1 pymongo==4.18.1 confluent-kafka==2.8.0
 
 # hadoop-aws precisa casar com o Hadoop embutido no PySpark 4.0.1 (3.4.1),
 # e o bundle do SDK AWS v2 com o que o hadoop-aws 3.4.1 declara (2.24.6).
