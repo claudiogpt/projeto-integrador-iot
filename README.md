@@ -51,7 +51,7 @@ para um dia de operação; o dashboard lê só a Gold.
 - Python 3.12 (só para os comandos e testes fora dos contêineres)
 - Java 17 ou 21 apenas se for rodar os testes do Spark fora do Docker
 - Portas livres: **8333** (API S3), **9333** (status), **27017** (MongoDB),
-  **8080** (Airflow), **8501** (dashboard)
+  **8080** (Airflow), **8501** (dashboard), **9092** (Kafka)
 
 ## 3. Executando do zero
 
@@ -645,15 +645,64 @@ Smoke test ponta a ponta da Entrega 3 (contra `docker compose up -d --wait`):
 ./scripts/smoke_test_e3.sh 2026-03-01
 ```
 
+Saída real, com a plataforma subida do zero (`docker compose down -v` e
+`docker compose up -d --wait`, ~51 s):
+
+```
+== 1. Kafka e tópicos
+  ok tópico sensor-readings existe
+  ok tópico sensor-alerts existe
+  ok tópico sensor-readings-dlq existe
+== 2. Catálogo e produção de eventos (com spike forçado + inválido)
+  ok mensagens publicadas em sensor-readings
+== 3. Aguardando processamento de streaming e verificando alertas/DLQ
+  ok alerta emitido em sensor-alerts
+  ok registro inválido encaminhado para sensor-readings-dlq
+== 4. API externa de clima (normal e falha simulada)
+  ok falha simulada degradou para unavailable sem quebrar
+  ok clima gravado em bronze/weather_readings e silver/weather_hourly
+== 5. Validações explícitas de entrada e avaliação do detector
+  ok validações registradas em gold/data_quality_runs
+  ok avaliação contra gabarito concluída
+
+Entrega 3: todas as verificações passaram.
+```
+
+Anomalia injetada ao vivo (passo 9 do roteiro: `--realtime --force-anomaly spike`),
+log real do `stream-processor`:
+
+```
+ALERTA [spike/critical] M-001-TMP: Pico em M-001-TMP: 83.161 celsius fora do limiar [51.5, 78.5] (latência=210.0ms)
+```
+
+Validação de entrada da Bronze no DAG (`quality_entry`, `dt=2026-03-01`). A faixa
+física tolera até 1% de leituras fora do limite, porque leituras isoladas fora
+dele são anomalias reais do equipamento (o simulador gera vibração negativa em
+`spike`/`drift`), e não lixo de ingestão:
+
+```
+  ok     [bronze_entry/schema] contrato_json_leituras: 0 registro(s) fora do contrato em 39121
+  ok     [bronze_entry/range] faixa_fisica_sensores: 32 leitura(s) fora dos limites físicos (0.08%; tolerância 1%)
+  ok     [bronze_entry/completeness] completude_campos_e_volume: nulos_criticos=0, completude=1.0
+```
+
+![Dashboard da Entrega 3](docs/img/dashboard_e3.png)
+
 ## 18. Submissão (checklist do roteiro)
 
 Entrega 1 — tag `entrega-1` (já enviada).
 Entrega 2 — tag `entrega-2` (já enviada).
 
-Entrega 3:
+Entrega 3 (situação verificada em 18/12/2026):
 
-- [x] Código de streaming Kafka KRaft, detector, API Open-Meteo e validações
+- [x] Código de streaming Kafka KRaft (tópicos com chave `machine_id`), janela deslizante com watermark e alertas em `sensor-alerts`
+- [x] Detector medido contra o gabarito: precisão 99,52%, recall 73,24% (recall por episódio 96–100%)
+- [x] Cliente Open-Meteo com token bucket, retry/backoff+jitter, validação de schema e fallback `unavailable`
+- [x] Validações de schema, faixa e completude na entrada das camadas, registradas em `gold/data_quality_runs`
 - [x] ADRs 0007 a 0010 e contratos `sensor_alert.v1` e `weather_reading.v1`
 - [x] `docs/camadas.md`, `AGENTS.md`, `README.md`, `docs/relatorio_final.md`, `docs/roteiro_demo.md`
-- [ ] Rodar `./scripts/smoke_test.sh`, `./scripts/smoke_test_e2.sh` e `./scripts/smoke_test_e3.sh` em máquina com Docker Compose
-- [ ] Exportar `docs/relatorio_final.md` e `docs/roteiro_demo.md` para PDF, gravar vídeo de plano B e abrir PR para `main` + tag `entrega-3`
+- [x] `pytest -q tests`: 56 testes passando
+- [x] Plataforma sobe do zero seguindo este README; `smoke_test.sh`, `smoke_test_e2.sh 2026-03-01` e `smoke_test_e3.sh 2026-03-01` passando
+- [x] Relatório e roteiro exportados para PDF (`docs/entrega3/`)
+- [ ] Tag `entrega-3` (criar a release no GitHub depois do merge)
+- [ ] Vídeo de plano B da demo

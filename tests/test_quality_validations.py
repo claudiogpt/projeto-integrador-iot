@@ -86,3 +86,12 @@ def test_validacao_clima_checa_24h_e_limites():
     by_cat = {r["category"]: r for r in res_bad}
     assert by_cat["range"]["passed"] is False
     assert by_cat["completeness"]["passed"] is False
+
+
+def test_poucas_leituras_fora_da_faixa_fisica_sao_toleradas():
+    """Anomalias isoladas (ex.: vibração negativa num spike) não bloqueiam a entrada."""
+    rows = [_valid_reading(64.0) for _ in range(199)] + [_valid_reading(999.0)]
+    results = validate_sensor_batch(rows, dt="2026-03-01")
+    by_cat = {r["category"]: r for r in results}
+    assert by_cat["range"]["invalid_records"] == 1
+    assert by_cat["range"]["passed"] is True

@@ -130,10 +130,10 @@ Falsos positivos totais: **6** em 32.852 leituras normais. O recall por leitura 
 ## 6. Qualidade de dados e testes
 
 - **Barreira 1 — Entrada Bronze / Streaming (`ingest_bronze.py`, `stream_processor.py`):** valida JSON Schema `v1`/`v2` e fuso UTC; inválidos vão para `quarantine/sensor_readings` ou `sensor-readings-dlq` + `quarantine/streaming_sensor_readings`.
-- **Barreira 2 — Entrada explícita (`quality/validations.py`):** valida **schema**, **faixa física** e **completude** em `bronze_entry` e `weather_entry`, gravando em `gold/data_quality_runs`.
+- **Barreira 2 — Entrada explícita (`quality/validations.py`):** valida **schema**, **faixa física** e **completude** em `bronze_entry` e `weather_entry`, gravando em `gold/data_quality_runs`. A faixa física tolera até 1% de leituras fora do limite: leituras isoladas fora dele são anomalias reais do equipamento (sinalizadas depois pelo detector e por `alert_breach` na Silver); acima de 1% o problema é sistêmico (unidade trocada) e a entrada é reprovada. Na execução de `2026-03-01`: 32 de 39.121 leituras (0,08%) fora do limite, todas de `spike`/`drift` injetados.
 - **Barreira 3 — Conformidade Silver (`bronze_to_silver.py`):** reprova `unknown_sensor`, `catalog_mismatch`, `null_value`, `invalid_value`, `unit_mismatch` e `inactive_sensor` para `quarantine/silver_sensor_readings`.
 - **Barreira 4 — Reconciliação Gold (`quality_checks.py`):** valida 8 invariantes e falha o DAG se Silver e Gold divergirem, registrando em `gold/data_quality_runs`.
-- **Suíte automatizada (`pytest`):** 45 testes unitários (simulador, ingestão, detector, cliente HTTP com servidor local simulando 429/500, streaming e validações) + 10 testes de jobs Spark em `tests/test_spark_jobs.py` (requerem Java 17/21 ou Docker).
+- **Suíte automatizada (`pytest`):** 46 testes unitários (simulador, ingestão, detector, cliente HTTP com servidor local simulando 429/500, streaming e validações) + 10 testes de jobs Spark em `tests/test_spark_jobs.py` (requerem Java 17/21 ou Docker).
 
 ---
 
@@ -141,8 +141,15 @@ Falsos positivos totais: **6** em 32.852 leituras normais. O recall por leitura 
 
 - **Volume batch (`2026-03-01`, saída do README Entrega 2):** 34.560 geradas → 34.226 válidas na Bronze/Silver (334 em quarentena por `invalid_rate=0.01`), 576 linhas em `sensor_hourly`, 6 em `machine_daily`, 48 em `line_hourly`, 2 em `line_daily`, tempo do DAG ~1,5 min.
 - **Qualidade clima (`2026-03-01`, execução real):** 24/24 horas válidas (`0` fora do schema, `0` fora da faixa física).
-- **Dashboard (`dashboard/app.py`):** `[inserir print do dashboard atualizado com seção 5 após subir Docker Compose]`.
-- **Latência ao vivo do alerta no streaming:** `[registrar latency_ms observada durante a execução do smoke_test_e3.sh]`.
+- **Execução do zero (`docker compose down -v` → `up -d --wait`):** plataforma completa no ar em ~51 s; `smoke_test.sh`, `smoke_test_e2.sh 2026-03-01` e `smoke_test_e3.sh 2026-03-01` passaram; `pytest`: 56 testes passando.
+- **Dashboard (`dashboard/app.py`):** seções 1–4 da Gold e seção 5 com os alertas do streaming e o status da API de clima (no print, `unavailable` porque o ambiente da execução bloqueava a Open-Meteo, demonstrando a degradação graciosa sem quebrar o DAG):
+
+![Dashboard da Entrega 3](img/dashboard_e3.png)
+- **Latência ao vivo do alerta no streaming (passo 9 do roteiro, `--realtime --force-anomaly spike`):** `latency_ms=210` entre o `event_time` da leitura e a emissão do alerta em `sensor-alerts`. Saída real do `stream-processor`:
+
+```
+ALERTA [spike/critical] M-001-TMP: Pico em M-001-TMP: 83.161 celsius fora do limiar [51.5, 78.5] (latência=210.0ms)
+```
 
 ---
 
