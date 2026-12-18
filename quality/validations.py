@@ -40,6 +40,14 @@ PHYSICAL_BOUNDS: dict[str, tuple[float, float]] = {
     "power": (0.0, 500.0),
 }
 
+# Fração máxima de leituras fora do limite físico antes de reprovar a entrada.
+# Leituras isoladas fora do limite são anomalias reais do equipamento (o próprio
+# simulador gera vibração negativa em spike/drift) e são o sinal que o detector
+# e a Silver (alert_breach) existem para sinalizar: bloquear o DAG por elas
+# esconderia exatamente o que se quer ver. Acima de 1% o problema é sistêmico
+# (unidade trocada, sensor descalibrado) e aí a entrada é reprovada.
+RANGE_TOLERANCE = 0.01
+
 QUALITY_RUN_SCHEMA = pa.schema([
     pa.field("dt", pa.string(), nullable=False),
     pa.field("layer", pa.string(), nullable=False),
@@ -109,11 +117,14 @@ def validate_sensor_batch(
             "layer": layer,
             "category": "range",
             "check_name": "faixa_fisica_sensores",
-            "passed": range_invalid == 0,
+            "passed": total > 0 and range_invalid / total <= RANGE_TOLERANCE,
             "total_records": total,
             "invalid_records": range_invalid,
             "completeness": None,
-            "detail": f"{range_invalid} leitura(s) fora dos limites físicos",
+            "detail": (
+                f"{range_invalid} leitura(s) fora dos limites físicos "
+                f"({range_invalid / total if total else 0:.2%}; tolerância {RANGE_TOLERANCE:.0%})"
+            ),
             "checked_at": now,
         },
         {

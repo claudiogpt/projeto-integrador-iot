@@ -30,7 +30,8 @@ Este roteiro acompanha o modelo oficial da Entrega 3. A plataforma deve estar **
 - [x] Validações explícitas de schema, faixa e completude na entrada das camadas (`quality/validations.py`) gravadas em Gold
 - [x] ADRs `0007` a `0010`, `docs/camadas.md`, `AGENTS.md` e `README.md` atualizados
 - [x] Rascunho completo do relatório (`docs/relatorio_final.md`) e deste roteiro (`docs/roteiro_demo.md`)
-- [ ] Rodar `pytest -q tests`, `./scripts/smoke_test.sh`, `./scripts/smoke_test_e2.sh 2026-03-01` e `./scripts/smoke_test_e3.sh 2026-03-01` em máquina com Docker Compose + Java 17/21
-- [ ] Preencher matrícula e prints reais no relatório e exportar relatório + roteiro para PDF
+- [x] Rodar `pytest -q tests`, `./scripts/smoke_test.sh`, `./scripts/smoke_test_e2.sh 2026-03-01` e `./scripts/smoke_test_e3.sh 2026-03-01` em máquina com Docker Compose + Java 17/21
+- [x] Preencher matrícula e prints reais no relatório e exportar relatório + roteiro para PDF (`docs/entrega3/`)
 - [ ] Gravar vídeo curto de plano B da demo funcionando ponta a ponta
-- [ ] Abrir PR para `main`, revisar com o colega e criar tag `entrega-3`
+- [x] Abrir PR para `main` e revisar com o colega
+- [ ] Criar tag `entrega-3`

@@ -112,7 +112,7 @@ Docker. I/O fica nas pontas (`run`, `main`).
 ## 6. Como verificar antes de abrir PR
 
 ```sh
-.venv/bin/python -m pytest -q tests          # 55 testes (45 unitários + 10 Spark)
+.venv/bin/python -m pytest -q tests          # 56 testes (46 unitários + 10 Spark)
 docker compose up -d --wait                  # sobe tudo (primeira vez constrói imagens)
 ./scripts/smoke_test.sh                      # Entrega 1
 ./scripts/smoke_test_e2.sh 2026-03-01        # Entrega 2 (dispara o DAG pelo Airflow)
